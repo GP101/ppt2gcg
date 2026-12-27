@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local build inputs and generated files
+*.spec
+/.buildenv/
+/build/
+/dist/
+output/
+GCG_output/
