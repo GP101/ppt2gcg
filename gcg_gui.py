@@ -1,10 +1,31 @@
-﻿import ctypes, os, sys, queue, threading
+﻿import json, tempfile
+import ctypes, os, sys, queue, threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from tkinterdnd2 import TkinterDnD, DND_FILES
 
 VERSION = '1.1'
+
+SETTINGS = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ppt2gcg' / 'ppt.json'
+
+def load_options():
+    try:
+        options = json.loads(SETTINGS.read_text(encoding='utf-8'))
+        return options if isinstance(options, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def usable_folder(path):
+    try:
+        if not path.is_absolute() or not path.is_dir():
+            return False
+        # Each conversion needs a new subfolder and writable files inside it.
+        with tempfile.TemporaryDirectory(dir=path) as probe:
+            (Path(probe) / 'test').touch()
+        return True
+    except (OSError, ValueError):
+        return False
 
 class Converter:
     def __init__(self,root,ppt):
@@ -51,21 +72,27 @@ class Converter:
         root.drop_target_register(DND_FILES)
         root.dnd_bind('<<Drop>>',lambda e:self.start(root.tk.splitlist(e.data)))
         self.proportional=tk.BooleanVar(value=ppt)
-        self.hd=tk.BooleanVar(value=ppt)
+        self.hd=tk.BooleanVar(value=True)
         self.render_fonts=tk.BooleanVar(value=False)
         if ppt:
+            options=load_options()
+            for key,var in self.option_vars().items():
+                if isinstance(options.get(key),bool):
+                    var.set(options[key])
             scale=tk.Checkbutton(body,text='화면 비율에 맞춰 글자 크기 조정 (해제 시 PPT 포인트 유지)',variable=self.proportional,bg=body['bg'])
             scale.pack(anchor='w')
+            if self.render_fonts.get():
+                scale.config(state='disabled')
             tk.Checkbutton(body,text='원본 글꼴 모양 유지 (TGA 이미지로 변환, 글자 편집 불가)',
                            variable=self.render_fonts,bg=body['bg'],
                            command=lambda:scale.config(state='disabled' if self.render_fonts.get() else 'normal')).pack(anchor='w')
             label(body,'원본 글꼴 정보는 GCG 옆에 .fonts.json 파일로 저장합니다.',9).pack(anchor='w')
-            row=tk.Frame(body,bg=body['bg'])
-            row.pack(fill='x',pady=(12,0))
-            for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
-                tk.Radiobutton(row,text=title,variable=self.hd,value=val,bg=row['bg'],fg='#163553').pack(side='left',padx=5)
         else:
-            label(body,'문장별 흰색 텍스트 개체   ·   투명 배경   ·   NTSC  720 × 486').pack(anchor='w',pady=(14,0))
+            label(body,'문장별 흰색 텍스트 개체   ·   투명 배경').pack(anchor='w',pady=(14,0))
+        row=tk.Frame(body,bg=body['bg'])
+        row.pack(fill='x',pady=(12,0))
+        for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
+            tk.Radiobutton(row,text=title,variable=self.hd,value=val,bg=row['bg'],fg='#163553').pack(side='left',padx=5)
         self.where=label(body,'저장 위치   원본 옆 GCG_output 폴더')
         self.where.configure(width=60,anchor='w')
         self.where.pack(fill='x',pady=(16,6))
@@ -88,7 +115,27 @@ class Converter:
         self.show=button(body,'결과 폴더 열기',lambda:os.startfile(self.result),True)
         self.show.pack(side='right')
         self.show.configure(state='disabled')
+        if ppt:
+            saved=options.get('dest')
+            if isinstance(saved,str) and saved:
+                self.set_folder(Path(saved))
+            for var in self.option_vars().values():
+                var.trace_add('write',self.save_options)
         root.after(100,self.poll)
+
+    def option_vars(self):
+        return dict(hd=self.hd,proportional=self.proportional,render_fonts=self.render_fonts)
+
+    def save_options(self,*_):
+        options={key:var.get() for key,var in self.option_vars().items()}
+        options['dest']=str(self.dest) if self.dest else None
+        try:
+            SETTINGS.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile('w',dir=SETTINGS.parent,encoding='utf-8',delete=False) as f:
+                json.dump(options,f,ensure_ascii=False,indent=2)
+            Path(f.name).replace(SETTINGS)
+        except OSError:
+            self.status.config(text='설정을 저장하지 못했습니다. 설정 폴더 권한을 확인하세요.')
 
     def about(self):
         messagebox.showinfo('About', f'{self.name} → GenCG\n버전 {VERSION}\n\nCopyright (C) 2026 성안교회방송부', parent=self.root)
@@ -97,8 +144,16 @@ class Converter:
         if self.busy:return
         d=None if reset else filedialog.askdirectory()
         if not d and not reset:return
-        self.dest=Path(d) if d else None
-        self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if d else '원본 옆 GCG_output 폴더'))
+        self.set_folder(Path(d) if d else None)
+
+    def set_folder(self,path):
+        if self.ppt and path and not usable_folder(path):
+            path=None
+            self.status.config(text='저장 폴더를 사용할 수 없어 기본 위치로 변경했습니다.')
+        self.dest=path
+        self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if self.dest else '원본 옆 GCG_output 폴더'))
+        if self.ppt:
+            self.save_options()
 
     def choose(self):
         if not self.busy:
@@ -110,6 +165,8 @@ class Converter:
         if any(not x.is_file() or x.suffix.lower() not in self.formats for x in paths):
             messagebox.showerror('파일 형식 확인','지원 파일  '+' / '.join(self.formats))
             return
+        if self.ppt and self.dest and not usable_folder(self.dest):
+            self.set_folder(None)
         self.busy=True
         self.result=None
         for b in [self.show,self.open,self.change]:b.config(state='disabled')
@@ -134,7 +191,7 @@ class Converter:
                     finally:pythoncom.CoUninitialize()
                 else:
                     import notices
-                    last=notices.convert(src,dest)
+                    last=notices.convert(src,dest,notices.HD if hd else notices.SD)
             except Exception as e:
                 errors.append(src.name+'\n'+str(e))
         self.events.put(('done',(last,errors,len(paths))))

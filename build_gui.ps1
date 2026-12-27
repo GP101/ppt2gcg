@@ -12,11 +12,11 @@ if (!(Test-Path $python)) {
 if ($LASTEXITCODE) { throw 'Dependency installation failed' }
 foreach ($app in 'ppt','hwp') {
     $opt = if ($app -eq 'ppt') {
-        '--exclude-module','notices','--add-data','GenCG_News(hd).gcg;.'
+        '--exclude-module','notices'
     } else {
         '--exclude-module','convert','--add-binary','rhwp.exe;.'
     }
     $name = $app.ToUpper() + '_to_GCG'
-    & $python -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --collect-all tkinterdnd2 --add-data 'seongan_logo.png;.' --add-data 'GenCG_News.gcg;.' --name $name @opt "${app}_app.py"
+    & $python -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --collect-all tkinterdnd2 --add-data 'seongan_logo.png;.' --add-data 'GenCG_News.gcg;.' --add-data 'GenCG_News(hd).gcg;.' --name $name @opt "${app}_app.py"
     if ($LASTEXITCODE) { throw "$name build failed" }
 }

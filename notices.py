@@ -1,11 +1,28 @@
 ﻿from pathlib import Path
 import struct,re,time
 ROOT=Path(__file__).resolve().parent
-b=((ROOT/'GenCG_News.gcg') if (ROOT/'GenCG_News.gcg').exists() else ROOT.parent/'GenCG/DOCUMENTS/GenCG_News.gcg').read_bytes()
+SD=(720,486)
+HD=(1920,1080)
+
+def load_template(canvas):
+    name='GenCG_News(hd).gcg' if canvas==HD else 'GenCG_News.gcg'
+    path=ROOT/name
+    data=(path if path.exists() else ROOT.parent/'GenCG/DOCUMENTS'/name).read_bytes()
+    if len(data)!=(673888 if canvas==HD else 569664) or struct.unpack_from('<II',data,28)!=canvas:
+        raise ValueError(f'{name} template mismatch')
+    return data
+
+# Both formats use the SD sample's text record and page settings.
+b=load_template(SD)
 t=b[239684:240293]
-def obj(s,y,size=26,idx=0):
+def geometry(canvas):
+    w,h=canvas
+    return round(48*w/720),round(620*w/720),round(5*h/486)
+
+def obj(s,y,size=26,idx=0,canvas=SD):
+    left,width,gap=geometry(canvas)
     a=bytearray(t[:66])
-    struct.pack_into('<6i',a,1,48,y,0,-size,620,5)
+    struct.pack_into('<6i',a,1,left,y,0,-size,width,gap)
     struct.pack_into('<i',a,62,len(s)+1)
     for i,c in enumerate(s+'\0'):
         u=bytearray(t[66:114] if not i else t[177:225])
@@ -20,23 +37,27 @@ def obj(s,y,size=26,idx=0):
         if not i:a+=b'\xff'*8+t[122:177]
     return a
 from PIL import Image,ImageDraw,ImageFont
-def preview(page):
-    im=Image.new('RGB',(720,486))
+def preview(page,canvas,thumb):
+    left,_,gap=geometry(canvas)
+    im=Image.new('RGB',canvas)
     draw=ImageDraw.Draw(im)
     for s,y,z in page:
         for j,line in enumerate(s.split('\r')):
-            draw.text((48,y-z+j*(z+5)),line,font=ImageFont.truetype('malgun.ttf',z),fill='white')
-    return b''.join(struct.pack('<H',(r>>3)<<10|(g>>3)<<5|(v>>3)) for r,g,v in struct.iter_unpack('BBB',im.resize((120,90)).tobytes()))
+            draw.text((left,y-z+j*(z+gap)),line,font=ImageFont.truetype('malgun.ttf',z),fill='white')
+    return b''.join(struct.pack('<H',(r>>3)<<10|(g>>3)<<5|(v>>3)) for r,g,v in struct.iter_unpack('BBB',im.resize(thumb).tobytes()))
 
-def make(pages,path):
-    h=bytearray(b[:192133])
-    struct.pack_into('<i',h,192109,0)
-    struct.pack_into('<i',h,192129,len(pages))
+def make(pages,path,canvas=SD):
+    template=load_template(HD) if canvas==HD else b
+    end=165493 if canvas==HD else 192133
+    h=bytearray(template[:end])
+    thumb=struct.unpack_from('<II',h,end-12)
+    struct.pack_into('<i',h,end-24,0)
+    struct.pack_into('<i',h,end-4,len(pages))
     for page in pages:
-        h+=b[217992:218084]+preview(page)
-        for j,(s,y,z) in enumerate(page):h+=obj(s,y,z,j)
+        h+=b[217992:218084]+preview(page,canvas,thumb)
+        for j,(s,y,z) in enumerate(page):h+=obj(s,y,z,j,canvas)
         h+=bytes(1)
-    h+=b[-282:]
+    h+=template[-282:]
 
     path.write_bytes(h)
 
@@ -87,8 +108,8 @@ def sections(lines):
         else:
             yield g
 
-def wrap(s,size):
-    limit=600/size
+def wrap(s,size,canvas=SD):
+    limit=600*canvas[0]/720/size
     while s:
         width=0
         for i,c in enumerate(s):
@@ -124,7 +145,9 @@ def sentences(group):
             if part.strip():
                 yield part.strip()
 
-def paginate(lines):
+def paginate(lines,canvas=SD):
+    scale=canvas[1]/486
+    minimum=round(16*scale)
     pages=[]
     for group in sections(lines):
         table=any(x in ('남전도회','여전도회') for x in group)
@@ -132,33 +155,37 @@ def paginate(lines):
         page=[]
         used=0
         for i,s in enumerate(sentences(group)):
-            size=28 if i==0 and len(s)<=21 else 24
+            size=round((28 if i==0 and len(s)<=21 else 24)*scale)
             if table:
-                size=22
-                while size>16 and len(list(wrap(s,size)))>1:size-=1
-            rows=list(wrap(s,size))
-            while len(rows)>cap and size>16:
+                size=round(22*scale)
+                while size>minimum and len(list(wrap(s,size,canvas)))>1:size-=1
+            rows=list(wrap(s,size,canvas))
+            while len(rows)>cap and size>minimum:
                 size-=1
-                rows=list(wrap(s,size))
+                rows=list(wrap(s,size,canvas))
             if len(rows)>cap:
                 raise ValueError('한 화면에 담을 수 없는 긴 문장입니다: '+s[:35])
             if used+len(rows)>cap:
                 pages.append(page)
                 page=[]
                 used=0
-            page.append(('\r'.join(rows),62+step*used,size))
+            page.append(('\r'.join(rows),round((62+step*used)*scale),size))
             used+=len(rows)
         if page:pages.append(page)
     return pages
 
-def check(path,pages):
+def check(path,pages,canvas=SD):
     data=path.read_bytes()
-    pos=192133
-    assert struct.unpack_from('<I',data,192129)[0]==len(pages)
+    pos=165493 if canvas==HD else 192133
+    assert struct.unpack_from('<II',data,28)==canvas
+    tw,th=struct.unpack_from('<II',data,pos-12)
+    left,width,gap=geometry(canvas)
+    assert struct.unpack_from('<I',data,pos-4)[0]==len(pages)
     for page in pages:
-        pos+=21692
+        pos+=92+tw*th*2
         for j,(s,y,z) in enumerate(page):
             assert data[pos]==1
+            assert struct.unpack_from('<6i',data,pos+1)==(left,y,0,-z,width,gap)
             n=struct.unpack_from('<I',data,pos+62)[0]
             pos+=66
             chars=[]
@@ -173,17 +200,17 @@ def check(path,pages):
         pos+=1
     assert pos+282==len(data)
 
-def convert(src,output=None):
+def convert(src,output=None,canvas=SD):
     lines=extract(src)
-    pages=paginate(lines)
+    pages=paginate(lines,canvas)
     text='\n\n'.join('\n'.join(x for x,_,_ in page) for page in pages).replace('\r','\n')
     if Counter(''.join(text.split()))!=Counter(''.join(''.join(lines).split())):
         raise ValueError('표 변환 중 원문 불일치')
     folder=(output or ROOT/'output')/datetime.now().strftime('HWP_%Y%m%d_%H%M%S_%f')
     folder.mkdir(parents=True)
     path=folder/'announcements.gcg'
-    make(pages,path)
-    check(path,pages)
+    make(pages,path,canvas)
+    check(path,pages,canvas)
     path.with_suffix('.txt').write_text(text,'utf-8-sig')
     (folder/'source.txt').write_text('\n'.join(lines),'utf-8-sig')
     print(path,len(pages))

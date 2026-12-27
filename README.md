@@ -24,7 +24,7 @@ Windows 64비트에서 Python 3.11.9와 PowerShell을 사용했습니다. Python
 스크립트가 .buildenv 가상환경을 만들고 requirements.txt의 패키지를 설치한 뒤 PyInstaller로 빌드합니다. 첫 설치에는 인터넷 연결 또는 캐시가 필요합니다.
 
 - `dist\PPT_to_GCG.exe`는 SD와 HD 템플릿을 포함합니다. 변환 PC에 데스크톱 PowerPoint가 필요합니다.
-- `dist\HWP_to_GCG.exe`는 SD 템플릿과 rhwp.exe를 포함합니다. 맑은 고딕을 사용합니다.
+- `dist\HWP_to_GCG.exe`는 SD와 HD 템플릿 및 rhwp.exe를 포함합니다. 맑은 고딕을 사용합니다.
 
 각 EXE는 Python 설치 없이 실행하도록 패키징됩니다. EXE를 외부에 배포하기 전에 포함된 템플릿, 로고 및 외부 도구의 재배포 조건을 확인하세요.
 
