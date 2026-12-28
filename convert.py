@@ -1,11 +1,12 @@
 from pathlib import Path
 import struct,sys,editable,json
+from concurrent.futures import CancelledError
 from PIL import Image
 ROOT=Path(__file__).resolve().parent
 SD=(720,486)
 HD=(1920,1080)
 
-def build(pages,out,canvas=SD):
+def build(pages,out,canvas=SD,check=lambda: None):
     W,H=canvas
     b=((ROOT/'GenCG_News.gcg') if (ROOT/'GenCG_News.gcg').exists() else ROOT.parent/'GenCG/DOCUMENTS/GenCG_News.gcg').read_bytes()
     n=len(pages)
@@ -25,6 +26,7 @@ def build(pages,out,canvas=SD):
     with out.open('xb') as f:
         f.write(head)
         for thumb,objects in pages:
+            check()
             f.write(b[217992:218084])
             if thumb.size!=(tw,th):
                 raise ValueError('preview size')
@@ -33,16 +35,32 @@ def build(pages,out,canvas=SD):
             f.write(editable.encode(b,objects))
         f.write(template[-282:])
 
-def convert(src,canvas=SD,output=None,progress=None,proportional=False,render_fonts=False):
-    W,H=canvas
-    display_h=540 if canvas==SD else H
-    from tempfile import TemporaryDirectory
+def convert(src,canvas=SD,output=None,progress=None,proportional=False,render_fonts=False,cancel=None):
     from datetime import datetime
-    import win32com.client
     src=Path(src).resolve(strict=True)
     if src.suffix.lower() not in ('.ppt','.pptx'):
         raise ValueError('PPT 또는 PPTX 파일을 선택하세요.')
     folder=(output or ROOT/'output')/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    def check():
+        if cancel is not None and cancel.is_set():
+            raise CancelledError()
+    check()
+    folder.mkdir(parents=True)
+    try:
+        return _convert(src,canvas,folder,progress,proportional,render_fonts,check)
+    except CancelledError:
+        # This directory was created exclusively for the current conversion.
+        for file in folder.iterdir():
+            if file.suffix.lower() in ('.png','.tga','.gcg','.json') and file.is_file():
+                file.unlink()
+        folder.rmdir()
+        raise
+
+def _convert(src,canvas,folder,progress,proportional,render_fonts,check):
+    from tempfile import TemporaryDirectory
+    import win32com.client
+    W,H=canvas
+    display_h=540 if canvas==SD else H
     app=win32com.client.Dispatch('PowerPoint.Application')
     old=app.AutomationSecurity
     try:
@@ -53,10 +71,10 @@ def convert(src,canvas=SD,output=None,progress=None,proportional=False,render_fo
     pages=[]
     fonts=[]
     try:
-        folder.mkdir(parents=True)
         with TemporaryDirectory() as tmp:
             png=str(Path(tmp)/'slide.png')
             for i in range(1,doc.Slides.Count+1):
+                check()
                 page=doc.Slides(i)
                 sw,sh=doc.PageSetup.SlideWidth,doc.PageSetup.SlideHeight
                 scale=min(W/sw,display_h/sh)
@@ -72,7 +90,7 @@ def convert(src,canvas=SD,output=None,progress=None,proportional=False,render_fo
                     thumb.paste(im.convert('RGB').resize((max(1,round(w*tw/W)),max(1,round(h*th/H)))),(round(x*tw/W),round(y*th/H)))
                 fonts.append(dict(slide=i, shapes=[]))
                 objects=editable.extract(page,path,(x,y,w/sw,h/sh),proportional,
-                                         fonts[-1]['shapes'],render_fonts)
+                                         fonts[-1]['shapes'],render_fonts,check)
                 # GenCG stores the frontmost object first.
                 pages.append((thumb,list(reversed(objects))))
                 if progress: progress(i,doc.Slides.Count)
@@ -80,17 +98,20 @@ def convert(src,canvas=SD,output=None,progress=None,proportional=False,render_fo
     finally:
         doc.Saved=True
         doc.Close()
+    check()
     if not pages:
         raise ValueError('빈 프레젠테이션입니다.')
     out=folder/(src.stem+('_HD_' if canvas==HD else '_')+folder.name[9:15]+'.gcg')
-    build(pages,out,canvas)
-    verify(pages,out,canvas)
+    build(pages,out,canvas,check)
+    verify(pages,out,canvas,check)
+    check()
     out.with_suffix('.fonts.json').write_text(json.dumps(
         dict(source=src.name,render_fonts=render_fonts,slides=fonts),
         ensure_ascii=False,indent=2),encoding='utf-8')
+    check()
     return out
 
-def verify(pages,out,canvas=SD):
+def verify(pages,out,canvas=SD,check=lambda: None):
     W,H=canvas
     data=out.read_bytes()
     pos=165493 if canvas==HD else 192133
@@ -99,6 +120,7 @@ def verify(pages,out,canvas=SD):
     if struct.unpack_from('<II',data,28)!=canvas:
         raise ValueError('canvas')
     for thumb,objects in pages:
+        check()
         pos=editable.check(data,pos+92+thumb.width*thumb.height*2,objects)
     if pos+282!=len(data):
         raise ValueError('file length')

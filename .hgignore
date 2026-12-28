@@ -1,0 +1,5 @@
+syntax: glob
+.buildenv/*
+.git/*
+build/*
+__pycache__/*

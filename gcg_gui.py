@@ -1,17 +1,18 @@
-﻿import json, tempfile
+from concurrent.futures import CancelledError
+import json, tempfile, re
 import ctypes, os, sys, queue, threading
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, colorchooser
 from tkinterdnd2 import TkinterDnD, DND_FILES
 
 VERSION = '1.1'
 
 SETTINGS = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ppt2gcg' / 'ppt.json'
 
-def load_options():
+def load_options(path=None):
     try:
-        options = json.loads(SETTINGS.read_text(encoding='utf-8'))
+        options = json.loads((path or SETTINGS).read_text(encoding='utf-8'))
         return options if isinstance(options, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -28,16 +29,21 @@ def usable_folder(path):
         return False
 
 class Converter:
-    def __init__(self,root,ppt):
+    def __init__(self,root,ppt,*,bulletin_export=None):
+        self.bulletin_export=bulletin_export
+        self.settings=SETTINGS.with_name('hwp2ppt.json') if bulletin_export else SETTINGS
+        self.default_folder='원본 파일과 같은 폴더' if bulletin_export else '원본 옆 GCG_output 폴더' 
         self.root,self.ppt=root,ppt
+        self.cancel_event=threading.Event()
         self.busy=False
         self.events=queue.Queue()
         self.dest=None
         self.result=None
-        self.formats=('.ppt','.pptx') if ppt else ('.hwp',)
+        self.formats=('.ppt','.pptx') if ppt else ('.hwp','.hwpx') if bulletin_export else ('.hwp',)
         self.name='PowerPoint' if ppt else '한글 주보'
         accent='#AE4221' if ppt else '#16629C'
-        root.title(self.name+' → GenCG')
+        self.caption=self.name+(' → 광고 PPT' if bulletin_export else ' → GenCG')
+        root.title(self.caption)
         root.configure(bg='#F3F6FA')
         root.resizable(False,False)
         root.option_add('*Font',('맑은 고딕',10))
@@ -61,12 +67,12 @@ class Converter:
             return tk.Button(parent,text=text,command=fn,bg=accent if primary else '#E1EAF3',fg='white' if primary else '#163553',relief='flat',cursor='hand2',padx=18,pady=6)
         body=tk.Frame(root,bg=root['bg'])
         body.pack(padx=26,pady=22,fill='both')
-        label(body,self.name+' → GenCG',18,'#132B48',True).pack(anchor='w')
+        label(body,self.caption,18,'#132B48',True).pack(anchor='w')
         label(body,'PowerPoint 설치 필요  ·  생성된 TGA 파일은 같은 위치에 유지하세요.' if ppt else '성안주보 양식  ·  알려드리는 말씀부터 섬기는 분들 직전까지 변환합니다.').pack(anchor='w',pady=(4,16))
         drop=tk.Frame(body,bg='white',highlightbackground=accent,highlightthickness=2)
         drop.pack(fill='x')
         label(drop,'파일을 여기에 끌어 놓으세요',14,accent,True).pack(pady=(23,4))
-        label(drop,('PPT  /  PPTX' if ppt else 'HWP')+'   ·   선택하면 바로 변환합니다').pack()
+        label(drop,'  /  '.join(x[1:].upper() for x in self.formats)+'   ·   선택하면 바로 변환합니다').pack()
         self.open=button(drop,'파일 열기',self.choose,True)
         self.open.pack(pady=(12,22))
         root.drop_target_register(DND_FILES)
@@ -87,13 +93,41 @@ class Converter:
                            variable=self.render_fonts,bg=body['bg'],
                            command=lambda:scale.config(state='disabled' if self.render_fonts.get() else 'normal')).pack(anchor='w')
             label(body,'원본 글꼴 정보는 GCG 옆에 .fonts.json 파일로 저장합니다.',9).pack(anchor='w')
+        elif bulletin_export:
+            self.template=None
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(12,0))
+            self.pick=button(row,'PPT 템플릿 선택',self.choose_template)
+            self.pick.pack(side='left')
+            self.clear=button(row,'해제',lambda:self.set_template(None))
+            self.clear.pack(side='right')
+            self.template_label=label(row,'',9)
+            self.template_label.pack(side='left',padx=8)
+            self.set_template(None,save=False)
+            label(body,'템플릿이 여러 장이면 섹션별로 순환합니다.',9).pack(anchor='w',pady=(5,0))
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(10,0))
+            self.colors={'text_color':'#FFFFFF','shadow_color':'#000000'}
+            self.swatches={}
+            for key,title in [('text_color','글자색'),('shadow_color','그림자 색')]:
+                label(row,title).pack(side='left',padx=(0,5))
+                swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
+                                 command=lambda k=key:self.choose_color(k))
+                swatch.pack(side='left',padx=(0,14))
+                self.swatches[key]=swatch
+            label(row,'그림자').pack(side='left',padx=(0,5))
+            self.shadow_mode=ttk.Combobox(row,state='readonly',width=13,
+                                         values=('템플릿 사용 시','항상 켜기','끄기'))
+            self.shadow_mode.pack(side='left')
+            self.shadow_mode.bind('<<ComboboxSelected>>',self.save_options)
         else:
             label(body,'문장별 흰색 텍스트 개체   ·   투명 배경').pack(anchor='w',pady=(14,0))
-        row=tk.Frame(body,bg=body['bg'])
-        row.pack(fill='x',pady=(12,0))
-        for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
-            tk.Radiobutton(row,text=title,variable=self.hd,value=val,bg=row['bg'],fg='#163553').pack(side='left',padx=5)
-        self.where=label(body,'저장 위치   원본 옆 GCG_output 폴더')
+        if not bulletin_export:
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(12,0))
+            for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
+                tk.Radiobutton(row,text=title,variable=self.hd,value=val,bg=row['bg'],fg='#163553').pack(side='left',padx=5)
+        self.where=label(body,'저장 위치   '+self.default_folder)
         self.where.configure(width=60,anchor='w')
         self.where.pack(fill='x',pady=(16,6))
         self.bar=ttk.Progressbar(body)
@@ -116,29 +150,68 @@ class Converter:
         self.show.pack(side='right')
         self.show.configure(state='disabled')
         if ppt:
+            self.cancel_button=button(body,'변환 취소',self.cancel)
+            self.cancel_button.pack(side='left',padx=10)
+            self.cancel_button.config(state='disabled')
+            root.bind('<Escape>',lambda e:self.cancel())
             saved=options.get('dest')
             if isinstance(saved,str) and saved:
                 self.set_folder(Path(saved))
             for var in self.option_vars().values():
                 var.trace_add('write',self.save_options)
+        elif bulletin_export:
+            options=load_options(self.settings)
+            for key in self.colors:
+                color=options.get(key)
+                if isinstance(color,str) and re.fullmatch('#[0-9a-fA-F]{6}',color):
+                    self.colors[key]=color.upper()
+                self.paint_color(key)
+            enabled=options.get('shadow')
+            self.shadow_mode.current(1 if enabled is True else 2 if enabled is False else 0)
+            folder=options.get('dest')
+            template=options.get('template')
+            if isinstance(folder,str) and folder:
+                self.set_folder(Path(folder),save=False)
+            if isinstance(template,str) and template:
+                self.set_template(Path(template),save=False)
         root.after(100,self.poll)
 
     def option_vars(self):
         return dict(hd=self.hd,proportional=self.proportional,render_fonts=self.render_fonts)
 
+    def paint_color(self,key):
+        color=self.colors[key]
+        r,g,b=bytes.fromhex(color[1:])
+        fg='black' if 299*r+587*g+114*b>140000 else 'white'
+        self.swatches[key].config(text=color,bg=color,fg=fg,activebackground=color,activeforeground=fg)
+
+    def choose_color(self,key):
+        title='글자색 선택' if key=='text_color' else '그림자 색 선택'
+        _,color=colorchooser.askcolor(color=self.colors[key],title=title,parent=self.root)
+        if color:
+            self.colors[key]=color.upper()
+            self.paint_color(key)
+            self.save_options()
+
+    def text_style(self):
+        return dict(self.colors,shadow=(None,True,False)[self.shadow_mode.current()])
+
     def save_options(self,*_):
-        options={key:var.get() for key,var in self.option_vars().items()}
+        if self.bulletin_export:
+            options=dict(self.text_style(),template=str(self.template) if self.template else None)
+        else:
+            options={key:var.get() for key,var in self.option_vars().items()}
         options['dest']=str(self.dest) if self.dest else None
         try:
-            SETTINGS.parent.mkdir(parents=True,exist_ok=True)
-            with tempfile.NamedTemporaryFile('w',dir=SETTINGS.parent,encoding='utf-8',delete=False) as f:
+            self.settings.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile('w',dir=self.settings.parent,encoding='utf-8',delete=False) as f:
                 json.dump(options,f,ensure_ascii=False,indent=2)
-            Path(f.name).replace(SETTINGS)
+            Path(f.name).replace(self.settings)
         except OSError:
             self.status.config(text='설정을 저장하지 못했습니다. 설정 폴더 권한을 확인하세요.')
 
     def about(self):
-        messagebox.showinfo('About', f'{self.name} → GenCG\n버전 {VERSION}\n\nCopyright (C) 2026 성안교회방송부', parent=self.root)
+        messagebox.showinfo('About', f'{self.caption}\n버전 {VERSION}\n\nCopyright (C) 2026 성안교회방송부', parent=self.root)
 
     def folder(self,reset=False):
         if self.busy:return
@@ -146,18 +219,47 @@ class Converter:
         if not d and not reset:return
         self.set_folder(Path(d) if d else None)
 
-    def set_folder(self,path):
-        if self.ppt and path and not usable_folder(path):
+    def set_folder(self,path,*,save=True):
+        if (self.ppt or self.bulletin_export) and path and not usable_folder(path):
             path=None
             self.status.config(text='저장 폴더를 사용할 수 없어 기본 위치로 변경했습니다.')
         self.dest=path
-        self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if self.dest else '원본 옆 GCG_output 폴더'))
-        if self.ppt:
+        self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if self.dest else self.default_folder))
+        if save and (self.ppt or self.bulletin_export):
+            self.save_options()
+
+    def choose_template(self):
+        path=filedialog.askopenfilename(title='광고 배경으로 사용할 PowerPoint 선택',
+                                        filetypes=[('PowerPoint','*.pptx *.ppt')])
+        if path:
+            self.set_template(Path(path))
+
+    def set_template(self,path,*,save=True):
+        if path:
+            try:
+                valid=path.is_absolute() and path.suffix.lower() in ('.ppt','.pptx') and path.is_file()
+            except (OSError,ValueError):
+                valid=False
+            if not valid:
+                self.status.config(text='템플릿을 찾을 수 없어 기본 검은 배경을 사용합니다.')
+                path=None
+        self.template=path
+        name=path.name if path else '기본 검은 배경 (16:9)'
+        self.template_label.config(text=name if len(name)<=25 else name[:15]+'…'+name[-9:])
+        self.clear.config(state='normal' if path else 'disabled')
+
+        if save:
             self.save_options()
 
     def choose(self):
         if not self.busy:
             self.start(filedialog.askopenfilenames(filetypes=[(self.name,' '.join('*'+x for x in self.formats))]))
+
+    def cancel(self):
+        if self.ppt and self.busy:
+            self.cancel_event.set()
+            self.cancel_button.config(state='disabled')
+            self.status.config(text='변환 취소 중… 현재 작업이 끝나면 중단합니다.')
 
     def start(self,files):
         if self.busy or not files:return
@@ -165,8 +267,17 @@ class Converter:
         if any(not x.is_file() or x.suffix.lower() not in self.formats for x in paths):
             messagebox.showerror('파일 형식 확인','지원 파일  '+' / '.join(self.formats))
             return
-        if self.ppt and self.dest and not usable_folder(self.dest):
+        if (self.ppt or self.bulletin_export) and self.dest and not usable_folder(self.dest):
             self.set_folder(None)
+        if self.bulletin_export:
+            self.export_style=self.text_style()
+            for widget in [self.shadow_mode,*self.swatches.values()]:
+                widget.config(state='disabled')
+            self.pick.config(state='disabled')
+            self.clear.config(state='disabled')
+        self.cancel_event.clear()
+        if self.ppt:
+            self.cancel_button.config(state='normal')
         self.busy=True
         self.result=None
         for b in [self.show,self.open,self.change]:b.config(state='disabled')
@@ -177,40 +288,64 @@ class Converter:
     def work(self,paths,hd,proportional,render_fonts):
         errors=[]
         last=None
+        completed=0
         for i,src in enumerate(paths,1):
+            if self.cancel_event.is_set():
+                break
             title=f'{i}/{len(paths)}   {src.name[:30]}'
             self.events.put(('status',title+'   변환 중'))
             try:
+                if self.bulletin_export:
+                    last, _ = self.bulletin_export(src, folder=self.dest, template=self.template, **self.export_style)
+                    completed+=1
+                    continue
                 dest=self.dest or src.parent/'GCG_output'
                 if self.ppt:
                     import pythoncom,convert
                     pythoncom.CoInitialize()
                     try:
                         last=convert.convert(src,convert.HD if hd else convert.SD,dest,
-                            lambda a,b:self.events.put(('status',title+f'   {a}/{b}장')),proportional or render_fonts,render_fonts)
+                            lambda a,b:self.events.put(('status',title+f'   {a}/{b}장')),proportional or render_fonts,render_fonts,cancel=self.cancel_event)
                     finally:pythoncom.CoUninitialize()
                 else:
                     import notices
                     last=notices.convert(src,dest,notices.HD if hd else notices.SD)
+            except CancelledError:
+                break
             except Exception as e:
                 errors.append(src.name+'\n'+str(e))
-        self.events.put(('done',(last,errors,len(paths))))
+            else:
+                completed+=1
+        self.events.put(('done',(last,errors,len(paths),completed)))
 
     def poll(self):
         while not self.events.empty():
             kind,value=self.events.get()
             if kind=='status':
-                self.status.config(text=value)
+                if not self.cancel_event.is_set():
+                    self.status.config(text=value)
                 continue
-            last,errors,total=value
+            last,errors,total,completed=value
+            cancelled=completed+len(errors)<total
+            if self.ppt:
+                self.cancel_button.config(state='disabled')
             self.busy=False
             self.bar.stop()
-            self.bar.config(mode='determinate',value=100*(total-len(errors))/total)
+            self.bar.config(mode='determinate',value=100*completed/total)
             self.open.config(state='normal')
+            if self.bulletin_export:
+                self.shadow_mode.config(state='readonly')
+                for widget in self.swatches.values():
+                    widget.config(state='normal')
+                self.pick.config(state='normal')
+                self.set_template(self.template,save=False)
             self.change.config(state='normal')
-            self.status.config(text=f'변환 완료  {total-len(errors)}/{total}개   '+(last.name[:32] if last else ''))
+            if cancelled:
+                self.status.config(text=f'변환 취소됨   {completed}/{total}개 완료')
+            else:
+                self.status.config(text=f'변환 완료  {completed}/{total}개   '+(last.name[:32] if last else ''))
             if last:
-                self.result=last.parent if total==1 else last.parent.parent
+                self.result=last.parent if total==1 or self.bulletin_export else last.parent.parent
                 self.show.config(state='normal')
             if errors:messagebox.showerror('변환 실패','\n\n'.join(errors[:5]))
         self.root.after(100,self.poll)
@@ -219,10 +354,10 @@ class Converter:
         if self.busy:messagebox.showinfo('변환 중','변환 완료 후 종료해 주세요.')
         else:self.root.destroy()
 
-def main(ppt):
+def main(ppt,*,bulletin_export=None):
     ctypes.windll.user32.SetProcessDPIAware()
     root=TkinterDnD.Tk()
-    app=Converter(root,ppt)
+    app=Converter(root,ppt,bulletin_export=bulletin_export)
     if len(sys.argv)>1:root.after(200,lambda:app.start(sys.argv[1:]))
     root.mainloop()
 

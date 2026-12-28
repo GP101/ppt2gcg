@@ -129,7 +129,7 @@ def font_runs(tr):
                    bold=font.Bold, italic=font.Italic, underline=font.Underline,
                    colorref=font.Color.RGB)
 
-def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False):
+def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False, check=lambda: None):
     ox,oy,sx,sy = bounds
     objects = []
     setup = slide.Parent.PageSetup
@@ -137,6 +137,7 @@ def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False):
     # Ungroup on the unsaved copy so PowerPoint resolves nested transforms.
     def flatten(shapes):
         for shape in list(shapes):
+            check()
             if not shape.Visible:
                 continue
             if shape.Type == 6:
@@ -151,9 +152,11 @@ def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False):
     anchor.Fill.Visible = anchor.Line.Visible = 0
     export_scale = None
     for j,root in enumerate(roots,1):
+        check()
         clear = []
         labels = []
         for shape in leaves(root):
+            check()
             if not shape.HasTextFrame or not shape.TextFrame.HasText:
                 continue
             tr = shape.TextFrame.TextRange
@@ -197,6 +200,7 @@ def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False):
                 objects.append((path,ox+x,oy+y,w,h))
         objects.extend(labels)
 
+    check()
     anchor.Delete()
     # A white slide canvas is transparent. Keep an explicit design background.
     fill = slide.Background.Fill
