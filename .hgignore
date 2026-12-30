@@ -3,3 +3,5 @@ syntax: glob
 .git/*
 build/*
 __pycache__/*
+GCG_output/*
+dist/desktop.ini

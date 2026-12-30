@@ -85,6 +85,13 @@ def _convert(src,canvas,folder,progress,proportional,render_fonts,check):
                 path=folder/f'{i:04}.tga'
                 tw,th=(160,90) if canvas==HD else (120,90)
                 thumb=Image.new('RGB',(tw,th))
+                # Preview transparent areas on black in the unsaved copy.
+                page.FollowMasterBackground = False
+                fill = page.Background.Fill
+                fill.Solid()
+                fill.Visible = True
+                fill.ForeColor.RGB = 0
+                fill.Transparency = 0
                 page.Export(png,'PNG',640)
                 with Image.open(png) as im:
                     thumb.paste(im.convert('RGB').resize((max(1,round(w*tw/W)),max(1,round(h*th/H)))),(round(x*tw/W),round(y*th/H)))

@@ -30,20 +30,21 @@ def usable_folder(path):
         return False
 
 class Converter:
-    def __init__(self,root,ppt,*,bulletin_export=None):
-        self.bulletin_export=bulletin_export
-        self.settings=SETTINGS.with_name('hwp2ppt.json') if bulletin_export else SETTINGS
-        self.default_folder='원본 파일과 같은 폴더' if bulletin_export else '원본 옆 GCG_output 폴더' 
+    def __init__(self,root,ppt,*,ppt_export=None,subtitle=False):
+        self.subtitle=subtitle
+        self.ppt_export=ppt_export
+        self.settings=SETTINGS.with_name('txt2ppt.json' if subtitle else 'hwp2ppt.json') if ppt_export else SETTINGS
+        self.default_folder='원본 파일과 같은 폴더' if ppt_export else '원본 옆 GCG_output 폴더'
         self.root,self.ppt=root,ppt
         self.cancel_event=threading.Event()
         self.busy=False
         self.events=queue.Queue()
         self.dest=None
         self.result=None
-        self.formats=('.ppt','.pptx') if ppt else ('.hwp','.hwpx') if bulletin_export else ('.hwp',)
-        self.name='PowerPoint' if ppt else '한글 주보'
+        self.formats=('.txt',) if subtitle else ('.ppt','.pptx') if ppt else ('.hwp','.hwpx') if ppt_export else ('.hwp',)
+        self.name='TXT' if subtitle else 'PowerPoint' if ppt else '한글 주보'
         accent='#AE4221' if ppt else '#16629C'
-        self.caption=self.name+(' → 광고 PPT' if bulletin_export else ' → GenCG')
+        self.caption='TXT → 자막 PPT' if subtitle else self.name+(' → 광고 PPT' if ppt_export else ' → GenCG')
         def label(parent,text,sz=10,color='#40546C',bold=False):
             return tk.Label(parent,text=text,bg=parent['bg'],fg=color,font=('맑은 고딕',sz,'bold' if bold else 'normal'))
         def button(parent,text,fn,primary=False):
@@ -51,7 +52,10 @@ class Converter:
         body=tk.Frame(root,bg=root['bg'])
         body.pack(padx=26,pady=22,fill='both')
         label(body,self.caption,18,'#132B48',True).pack(anchor='w')
-        label(body,'PowerPoint 설치 필요  ·  생성된 TGA 파일은 같은 위치에 유지하세요.' if ppt else '성안주보 양식  ·  알려드리는 말씀부터 섬기는 분들 직전까지 변환합니다.').pack(anchor='w',pady=(4,16))
+        if subtitle:
+            label(body,'두 줄씩 묶거나 빈 줄로 문단을 나누어 화면 아래에 배치합니다.').pack(anchor='w',pady=(4,16))
+        else:
+            label(body,'PowerPoint 설치 필요  ·  생성된 TGA 파일은 같은 위치에 유지하세요.' if ppt else '성안주보 양식  ·  알려드리는 말씀부터 섬기는 분들 직전까지 변환합니다.').pack(anchor='w',pady=(4,16))
         drop=tk.Frame(body,bg='white',highlightbackground=accent,highlightthickness=2)
         drop.pack(fill='x')
         label(drop,'파일을 여기에 끌어 놓으세요',14,accent,True).pack(pady=(23,4))
@@ -74,7 +78,7 @@ class Converter:
                            variable=self.render_fonts,bg=body['bg'],
                            command=lambda:scale.config(state='disabled' if self.render_fonts.get() else 'normal')).pack(anchor='w')
             label(body,'원본 글꼴 정보는 GCG 옆에 .fonts.json 파일로 저장합니다.',9).pack(anchor='w')
-        elif bulletin_export:
+        elif ppt_export:
             self.template=None
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(12,0))
@@ -85,25 +89,49 @@ class Converter:
             self.template_label=label(row,'',9)
             self.template_label.pack(side='left',padx=8)
             self.set_template(None,save=False)
-            label(body,'템플릿이 여러 장이면 섹션별로 순환합니다.',9).pack(anchor='w',pady=(5,0))
-            row=tk.Frame(body,bg=body['bg'])
-            row.pack(fill='x',pady=(10,0))
-            self.colors={'text_color':'#FFFFFF','shadow_color':'#000000'}
-            self.swatches={}
-            for key,title in [('text_color','글자색'),('shadow_color','그림자 색')]:
-                label(row,title).pack(side='left',padx=(0,5))
-                swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
-                                 command=lambda k=key:self.choose_color(k))
-                swatch.pack(side='left',padx=(0,14))
-                self.swatches[key]=swatch
-            label(row,'그림자').pack(side='left',padx=(0,5))
-            self.shadow_mode=ttk.Combobox(row,state='readonly',width=13,
-                                         values=('템플릿 사용 시','항상 켜기','끄기'))
-            self.shadow_mode.pack(side='left')
-            self.shadow_mode.bind('<<ComboboxSelected>>',self.save_options)
+            if subtitle:
+                label(body,'템플릿 첫 장을 사용합니다. 자막 상자 이름을 “자막”으로 지정할 수 있습니다.',9).pack(anchor='w',pady=(5,0))
+                row=tk.Frame(body,bg=body['bg'])
+                row.pack(fill='x',pady=(10,0))
+                label(row,'생성 옵션').pack(side='left',padx=(0,10))
+                self.mode=tk.StringVar(value='pairs')
+                self.option_widgets=[]
+                for value,title in [('pairs','두줄씩 아래배치'),('paragraphs','빈줄로 구분')]:
+                    radio=tk.Radiobutton(row,text=title,variable=self.mode,value=value,
+                                         bg=row['bg'],command=self.save_options)
+                    radio.pack(side='left',padx=5)
+                    self.option_widgets.append(radio)
+                row=tk.Frame(body,bg=body['bg'])
+                row.pack(fill='x',pady=(6,0))
+                self.left_margin=tk.StringVar(value='1')
+                self.right_margin=tk.StringVar(value='1')
+                for title,var in [('왼쪽 여백',self.left_margin),('오른쪽 여백',self.right_margin)]:
+                    label(row,title).pack(side='left',padx=(0,6))
+                    margin=ttk.Spinbox(row,from_=0,to=98,width=6,textvariable=var)
+                    margin.pack(side='left')
+                    label(row,'%').pack(side='left',padx=(3,18))
+                    self.option_widgets.append(margin)
+            else:
+                label(body,'템플릿이 여러 장이면 섹션별로 순환합니다.',9).pack(anchor='w',pady=(5,0))
+                row=tk.Frame(body,bg=body['bg'])
+                row.pack(fill='x',pady=(10,0))
+                self.colors={'text_color':'#FFFFFF','shadow_color':'#000000'}
+                self.swatches={}
+                for key,title in [('text_color','글자색'),('shadow_color','그림자 색')]:
+                    label(row,title).pack(side='left',padx=(0,5))
+                    swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
+                                     command=lambda k=key:self.choose_color(k))
+                    swatch.pack(side='left',padx=(0,14))
+                    self.swatches[key]=swatch
+                label(row,'그림자').pack(side='left',padx=(0,5))
+                self.shadow_mode=ttk.Combobox(row,state='readonly',width=13,
+                                             values=('템플릿 사용 시','항상 켜기','끄기'))
+                self.shadow_mode.pack(side='left')
+                self.shadow_mode.bind('<<ComboboxSelected>>',self.save_options)
+                self.option_widgets=list(self.swatches.values())
         else:
             label(body,'문장별 흰색 텍스트 개체   ·   투명 배경').pack(anchor='w',pady=(14,0))
-        if not bulletin_export:
+        if not ppt_export:
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(12,0))
             for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
@@ -130,15 +158,24 @@ class Converter:
                 self.set_folder(Path(saved))
             for var in self.option_vars().values():
                 var.trace_add('write',self.save_options)
-        elif bulletin_export:
+        elif ppt_export:
             options=load_options(self.settings)
-            for key in self.colors:
-                color=options.get(key)
-                if isinstance(color,str) and re.fullmatch('#[0-9a-fA-F]{6}',color):
-                    self.colors[key]=color.upper()
-                self.paint_color(key)
-            enabled=options.get('shadow')
-            self.shadow_mode.current(1 if enabled is True else 2 if enabled is False else 0)
+            if subtitle:
+                if options.get('mode')=='paragraphs':
+                    self.mode.set('paragraphs')
+                for key,var in [('left_margin',self.left_margin),('right_margin',self.right_margin)]:
+                    saved=options.get(key,1)
+                    if type(saved) in (int,float) and 0 <= saved <= 98:
+                        var.set(f'{saved:g}')
+                    var.trace_add('write',self.save_options)
+            else:
+                for key in self.colors:
+                    color=options.get(key)
+                    if isinstance(color,str) and re.fullmatch('#[0-9a-fA-F]{6}',color):
+                        self.colors[key]=color.upper()
+                    self.paint_color(key)
+                enabled=options.get('shadow')
+                self.shadow_mode.current(1 if enabled is True else 2 if enabled is False else 0)
             folder=options.get('dest')
             template=options.get('template')
             if isinstance(folder,str) and folder:
@@ -165,11 +202,20 @@ class Converter:
             self.save_options()
 
     def text_style(self):
+        if self.subtitle:
+            from txt2ppt import validate_margins
+            left=float(self.left_margin.get())
+            right=float(self.right_margin.get())
+            validate_margins(left,right)
+            return dict(mode=self.mode.get(),left_margin=left,right_margin=right)
         return dict(self.colors,shadow=(None,True,False)[self.shadow_mode.current()])
 
     def save_options(self,*_):
-        if self.bulletin_export:
-            options=dict(self.text_style(),template=str(self.template) if self.template else None)
+        if self.ppt_export:
+            try:
+                options=dict(self.text_style(),template=str(self.template) if self.template else None)
+            except ValueError:
+                return  # Allow incomplete numbers while editing the margin.
         else:
             options={key:var.get() for key,var in self.option_vars().items()}
         options['dest']=str(self.dest) if self.dest else None
@@ -191,16 +237,16 @@ class Converter:
         self.set_folder(Path(d) if d else None)
 
     def set_folder(self,path,*,save=True):
-        if (self.ppt or self.bulletin_export) and path and not usable_folder(path):
+        if (self.ppt or self.ppt_export) and path and not usable_folder(path):
             path=None
             self.status.config(text='저장 폴더를 사용할 수 없어 기본 위치로 변경했습니다.')
         self.dest=path
         self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if self.dest else self.default_folder))
-        if save and (self.ppt or self.bulletin_export):
+        if save and (self.ppt or self.ppt_export):
             self.save_options()
 
     def choose_template(self):
-        path=filedialog.askopenfilename(title='광고 배경으로 사용할 PowerPoint 선택',
+        path=filedialog.askopenfilename(title='자막 템플릿 선택' if self.subtitle else '광고 배경으로 사용할 PowerPoint 선택',
                                         filetypes=[('PowerPoint','*.pptx *.ppt')])
         if path:
             self.set_template(Path(path))
@@ -238,11 +284,17 @@ class Converter:
         if any(not x.is_file() or x.suffix.lower() not in self.formats for x in paths):
             messagebox.showerror('파일 형식 확인','지원 파일  '+' / '.join(self.formats))
             return
-        if (self.ppt or self.bulletin_export) and self.dest and not usable_folder(self.dest):
+        if (self.ppt or self.ppt_export) and self.dest and not usable_folder(self.dest):
             self.set_folder(None)
-        if self.bulletin_export:
-            self.export_style=self.text_style()
-            for widget in [self.shadow_mode,*self.swatches.values()]:
+        if self.ppt_export:
+            try:
+                self.export_style=self.text_style()
+            except ValueError:
+                messagebox.showerror('자막 여백','좌우 여백은 각각 0~98%로 입력하고 합계는 100% 미만으로 설정하세요.')
+                return
+            if not self.subtitle:
+                self.shadow_mode.config(state='disabled')
+            for widget in self.option_widgets:
                 widget.config(state='disabled')
             self.pick.config(state='disabled')
             self.clear.config(state='disabled')
@@ -266,8 +318,8 @@ class Converter:
             title=f'{i}/{len(paths)}   {src.name[:30]}'
             self.events.put(('status',title+'   변환 중'))
             try:
-                if self.bulletin_export:
-                    last, _ = self.bulletin_export(src, folder=self.dest, template=self.template, **self.export_style)
+                if self.ppt_export:
+                    last, _ = self.ppt_export(src, folder=self.dest, template=self.template, **self.export_style)
                     completed+=1
                     continue
                 dest=self.dest or src.parent/'GCG_output'
@@ -304,9 +356,10 @@ class Converter:
             self.bar.stop()
             self.bar.config(mode='determinate',value=100*completed/total)
             self.open.config(state='normal')
-            if self.bulletin_export:
-                self.shadow_mode.config(state='readonly')
-                for widget in self.swatches.values():
+            if self.ppt_export:
+                if not self.subtitle:
+                    self.shadow_mode.config(state='readonly')
+                for widget in self.option_widgets:
                     widget.config(state='normal')
                 self.pick.config(state='normal')
                 self.set_template(self.template,save=False)
@@ -316,7 +369,7 @@ class Converter:
             else:
                 self.status.config(text=f'변환 완료  {completed}/{total}개   '+(last.name[:32] if last else ''))
             if last:
-                self.result=last.parent if total==1 or self.bulletin_export else last.parent.parent
+                self.result=last.parent if total==1 or self.ppt_export else last.parent.parent
                 self.show.config(state='normal')
             if errors:messagebox.showerror('변환 실패','\n\n'.join(errors[:5]))
         self.root.after(100,self.poll)
@@ -335,13 +388,14 @@ class ConverterWindow:
             self.tabs=ttk.Notebook(root,style='Tools.TNotebook')
             self.tabs.pack(fill='both',expand=True)
             self.apps=[]
-            for is_ppt, export in [(True,None),(False,bulletin_export)]:
+            from txt2ppt import convert as subtitle_export
+            for is_ppt, export in [(True,None),(False,bulletin_export),(False,subtitle_export)]:
                 page=tk.Frame(self.tabs,bg=root['bg'])
-                app=Converter(page,is_ppt,bulletin_export=export)
+                app=Converter(page,is_ppt,ppt_export=export,subtitle=export is subtitle_export)
                 self.tabs.add(page,text=app.caption)
                 self.apps.append(app)
         else:
-            self.apps=[Converter(root,ppt,bulletin_export=bulletin_export)]
+            self.apps=[Converter(root,ppt,ppt_export=bulletin_export)]
             root.title(self.active().caption)
         self.build_footer(root)
         menu=tk.Menu(root)
@@ -378,8 +432,11 @@ class ConverterWindow:
         return self.apps[self.tabs.index('current') if self.tabs else 0]
 
     def open_arguments(self, files):
-        if self.tabs and Path(files[0]).suffix.lower() in self.apps[1].formats:
-            self.tabs.select(1)
+        if self.tabs:
+            for index,app in enumerate(self.apps):
+                if Path(files[0]).suffix.lower() in app.formats:
+                    self.tabs.select(index)
+                    break
         self.active().start(files)
 
     def close(self):

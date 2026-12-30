@@ -202,19 +202,6 @@ def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False, c
 
     check()
     anchor.Delete()
-    # A white slide canvas is transparent. Keep an explicit design background.
-    fill = slide.Background.Fill
-    if fill.Visible and (fill.Type != 1 or fill.ForeColor.RGB != 0xffffff):
-        for root in roots:
-            root.Visible = 0
-        path = base.with_name(f'{base.stem}_background.tga')
-        png = path.with_suffix('.png')
-        w,h = round(sw*sx),round(sh*sy)
-        slide.Export(str(png),'PNG',w,h)
-        with Image.open(png) as im:
-            im.convert('RGB').resize((w,h),Image.Resampling.LANCZOS).save(path)
-        png.unlink()
-        objects.insert(0,(path,ox,oy,w,h))
     return objects
 
 def encode(b, objects):
