@@ -146,6 +146,18 @@ def open_template(path, tmp):
     return ppt
 
 
+BACKGROUND_COLORS = {'black': '000000', 'magenta': 'FF00FF', 'dark green': '006400'}
+DEFAULT_BACKGROUND = 'dark green'
+
+
+def add_solid_slide(ppt, background):
+    slide = ppt.slides.add_slide(ppt.slide_layouts[6])
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string(BACKGROUND_COLORS[background])
+    return slide
+
+
 def copy_background(ppt, source):
     # Keep the original layout/master and copy slide-level artwork and its resources.
     slide = ppt.slides.add_slide(source.slide_layout)
@@ -181,7 +193,8 @@ def copy_background(ppt, source):
 
 
 class Deck:
-    def __init__(self, template=None, *, text_color='#FFFFFF', shadow=None, shadow_color='#000000'):
+    def __init__(self, template=None, *, text_color='#FFFFFF', shadow=None, shadow_color='#000000', background=DEFAULT_BACKGROUND):
+        self.background = background
         self.text_color = RGBColor.from_string(text_color.lstrip('#'))
         self.shadow_color = RGBColor.from_string(shadow_color.lstrip('#'))
         self.shadow_enabled = template is not None if shadow is None else shadow
@@ -237,10 +250,7 @@ class Deck:
             index = max(0, self.section_index) % len(self.backgrounds)
             self.slide = copy_background(self.ppt, self.backgrounds[index])
         else:
-            self.slide = self.ppt.slides.add_slide(self.ppt.slide_layouts[6])
-            fill = self.slide.background.fill
-            fill.solid()
-            fill.fore_color.rgb = RGBColor(0, 0, 0)
+            self.slide = add_solid_slide(self.ppt, self.background)
         if self.section:
             self.box(self.section, 10, 50, 32, True, center=False)
         if self.title:
@@ -376,7 +386,7 @@ class Deck:
 
 
 def convert(src, output=None, *, folder=None, template=None,
-            text_color='#FFFFFF', shadow=None, shadow_color='#000000'):
+            text_color='#FFFFFF', shadow=None, shadow_color='#000000', background=DEFAULT_BACKGROUND):
     src = Path(src).resolve()
     directory = Path(folder) if folder else src.parent
     dest = Path(output) if output else directory / (src.stem + '_광고.pptx')
@@ -399,7 +409,7 @@ def convert(src, output=None, *, folder=None, template=None,
             if result.returncode:
                 raise ValueError(result.stderr.decode('utf8','replace') or 'HWP 변환 실패')
         with zipfile.ZipFile(path) as z:
-            ppt = Deck(open_template(template, tmp), text_color=text_color,
+            ppt = Deck(open_template(template, tmp), background=background, text_color=text_color,
                        shadow=shadow, shadow_color=shadow_color).build(extract(z))
         ppt.save(dest)
     return dest, len(ppt.slides)

@@ -12,7 +12,7 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from pptx.util import Emu, Pt
 
-from hwp2ppt import copy_background, font, open_template
+from hwp2ppt import DEFAULT_BACKGROUND, add_solid_slide, copy_background, font, open_template
 
 
 def read_text(path):
@@ -168,7 +168,8 @@ def measured_size(ppt, boxes, size, path):
             pythoncom.CoUninitialize()
 
 
-def convert(src, *, folder=None, template=None, mode='pairs', left_margin=1, right_margin=1):
+def convert(src, *, folder=None, template=None, mode='pairs', left_margin=1, right_margin=1,
+            background=DEFAULT_BACKGROUND):
     src = Path(src).resolve()
     directory = Path(folder) if folder else src.parent
     blocks = list(pages(read_text(src), mode))
@@ -187,9 +188,7 @@ def convert(src, *, folder=None, template=None, mode='pairs', left_margin=1, rig
             if originals:
                 slide = copy_background(ppt, originals[0])
             else:
-                slide = ppt.slides.add_slide(ppt.slide_layouts[6])
-                slide.background.fill.solid()
-                slide.background.fill.fore_color.rgb = RGBColor(0, 0, 0)
+                slide = add_solid_slide(ppt, background)
             boxes.append(add_caption(ppt, slide, lines, size, style, left, available))
         ids = ppt.slides._sldIdLst
         for item in list(ids)[:len(originals)]:

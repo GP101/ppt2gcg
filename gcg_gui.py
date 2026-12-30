@@ -30,7 +30,8 @@ def usable_folder(path):
         return False
 
 class Converter:
-    def __init__(self,root,ppt,*,ppt_export=None,subtitle=False):
+    def __init__(self,root,ppt,*,ppt_export=None,subtitle=False,lyrics=False):
+        self.lyrics=lyrics
         self.subtitle=subtitle
         self.ppt_export=ppt_export
         self.settings=SETTINGS.with_name('txt2ppt.json' if subtitle else 'hwp2ppt.json') if ppt_export else SETTINGS
@@ -45,6 +46,12 @@ class Converter:
         self.name='TXT' if subtitle else 'PowerPoint' if ppt else '한글 주보'
         accent='#AE4221' if ppt else '#16629C'
         self.caption='TXT → 자막 PPT' if subtitle else self.name+(' → 광고 PPT' if ppt_export else ' → GenCG')
+        if lyrics:
+            self.settings=SETTINGS.with_name('score2txt.json')
+            self.default_folder='원본 파일과 같은 폴더'
+            self.formats=('.png','.jpg','.jpeg','.bmp','.webp')
+            self.name='악보 이미지'
+            self.caption='악보 → 가사 TXT'
         def label(parent,text,sz=10,color='#40546C',bold=False):
             return tk.Label(parent,text=text,bg=parent['bg'],fg=color,font=('맑은 고딕',sz,'bold' if bold else 'normal'))
         def button(parent,text,fn,primary=False):
@@ -52,7 +59,9 @@ class Converter:
         body=tk.Frame(root,bg=root['bg'])
         body.pack(padx=26,pady=22,fill='both')
         label(body,self.caption,18,'#132B48',True).pack(anchor='w')
-        if subtitle:
+        if lyrics:
+            label(body,'악보에서 가사를 읽고 저장한 TXT를 기본 편집기로 엽니다.').pack(anchor='w',pady=(4,16))
+        elif subtitle:
             label(body,'두 줄씩 묶거나 빈 줄로 문단을 나누어 화면 아래에 배치합니다.').pack(anchor='w',pady=(4,16))
         else:
             label(body,'PowerPoint 설치 필요  ·  생성된 TGA 파일은 같은 위치에 유지하세요.' if ppt else '성안주보 양식  ·  알려드리는 말씀부터 섬기는 분들 직전까지 변환합니다.').pack(anchor='w',pady=(4,16))
@@ -79,7 +88,16 @@ class Converter:
                            command=lambda:scale.config(state='disabled' if self.render_fonts.get() else 'normal')).pack(anchor='w')
             label(body,'원본 글꼴 정보는 GCG 옆에 .fonts.json 파일로 저장합니다.',9).pack(anchor='w')
         elif ppt_export:
+            from hwp2ppt import BACKGROUND_COLORS, DEFAULT_BACKGROUND
             self.template=None
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(10,0))
+            label(row,'배경색').pack(side='left',padx=(0,8))
+            self.background=ttk.Combobox(row,state='readonly',width=13,values=tuple(BACKGROUND_COLORS))
+            self.background.set(DEFAULT_BACKGROUND)
+            self.background.pack(side='left')
+            self.background.bind('<<ComboboxSelected>>',self.save_options)
+            label(row,'템플릿을 선택하면 템플릿 배경을 사용합니다.',9).pack(side='left',padx=10)
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(12,0))
             self.pick=button(row,'PPT 템플릿 선택',self.choose_template)
@@ -129,9 +147,18 @@ class Converter:
                 self.shadow_mode.pack(side='left')
                 self.shadow_mode.bind('<<ComboboxSelected>>',self.save_options)
                 self.option_widgets=list(self.swatches.values())
+        elif lyrics:
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(14,4))
+            label(row,'문자 인식 엔진',bold=True).pack(side='left',padx=(0,10))
+            self.engine=ttk.Combobox(row,state='readonly',width=16,values=('Windows OCR','PaddleOCR'))
+            self.engine.pack(side='left')
+            self.engine.bind('<<ComboboxSelected>>',self.select_engine)
+            label(body,'Windows OCR은 한국어 OCR 기능이 필요합니다. PaddleOCR은 처음 선택할 때 약 13.5MB를 받습니다.',9).pack(anchor='w')
+            label(body,'선명하고 수평인 악보를 사용하세요. 인식 후 가사와 띄어쓰기를 확인하세요.').pack(anchor='w')
         else:
             label(body,'문장별 흰색 텍스트 개체   ·   투명 배경').pack(anchor='w',pady=(14,0))
-        if not ppt_export:
+        if not ppt_export and not lyrics:
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(12,0))
             for val,title in [(True,'Full HD  1920 × 1080 (기본)'),(False,'NTSC  720 × 486 (SD)')]:
@@ -160,6 +187,8 @@ class Converter:
                 var.trace_add('write',self.save_options)
         elif ppt_export:
             options=load_options(self.settings)
+            if options.get('background') in tuple(BACKGROUND_COLORS):
+                self.background.set(options['background'])
             if subtitle:
                 if options.get('mode')=='paragraphs':
                     self.mode.set('paragraphs')
@@ -182,6 +211,12 @@ class Converter:
                 self.set_folder(Path(folder),save=False)
             if isinstance(template,str) and template:
                 self.set_template(Path(template),save=False)
+        elif lyrics:
+            options=load_options(self.settings)
+            self.engine.current(1 if options.get('engine')=='PaddleOCR' else 0)
+            saved=options.get('dest')
+            if isinstance(saved,str) and saved:
+                self.set_folder(Path(saved),save=False)
         root.after(100,self.poll)
 
     def option_vars(self):
@@ -207,8 +242,8 @@ class Converter:
             left=float(self.left_margin.get())
             right=float(self.right_margin.get())
             validate_margins(left,right)
-            return dict(mode=self.mode.get(),left_margin=left,right_margin=right)
-        return dict(self.colors,shadow=(None,True,False)[self.shadow_mode.current()])
+            return dict(background=self.background.get(),mode=self.mode.get(),left_margin=left,right_margin=right)
+        return dict(self.colors,background=self.background.get(),shadow=(None,True,False)[self.shadow_mode.current()])
 
     def save_options(self,*_):
         if self.ppt_export:
@@ -216,6 +251,8 @@ class Converter:
                 options=dict(self.text_style(),template=str(self.template) if self.template else None)
             except ValueError:
                 return  # Allow incomplete numbers while editing the margin.
+        elif self.lyrics:
+            options=dict(engine=self.engine.get())
         else:
             options={key:var.get() for key,var in self.option_vars().items()}
         options['dest']=str(self.dest) if self.dest else None
@@ -237,12 +274,12 @@ class Converter:
         self.set_folder(Path(d) if d else None)
 
     def set_folder(self,path,*,save=True):
-        if (self.ppt or self.ppt_export) and path and not usable_folder(path):
+        if (self.ppt or self.ppt_export or self.lyrics) and path and not usable_folder(path):
             path=None
             self.status.config(text='저장 폴더를 사용할 수 없어 기본 위치로 변경했습니다.')
         self.dest=path
         self.where.config(text='저장 위치   '+(str(self.dest)[-44:] if self.dest else self.default_folder))
-        if save and (self.ppt or self.ppt_export):
+        if save and (self.ppt or self.ppt_export or self.lyrics):
             self.save_options()
 
     def choose_template(self):
@@ -258,10 +295,11 @@ class Converter:
             except (OSError,ValueError):
                 valid=False
             if not valid:
-                self.status.config(text='템플릿을 찾을 수 없어 기본 검은 배경을 사용합니다.')
+                self.status.config(text='템플릿을 찾을 수 없어 선택한 배경색을 사용합니다.')
                 path=None
         self.template=path
-        name=path.name if path else '기본 검은 배경 (16:9)'
+        self.background.config(state='disabled' if path else 'readonly')
+        name=path.name if path else '템플릿 없음 (16:9)'
         self.template_label.config(text=name if len(name)<=25 else name[:15]+'…'+name[-9:])
         self.clear.config(state='normal' if path else 'disabled')
 
@@ -278,13 +316,37 @@ class Converter:
             self.cancel_button.config(state='disabled')
             self.status.config(text='변환 취소 중… 현재 작업이 끝나면 중단합니다.')
 
+    def select_engine(self,event):
+        self.save_options()
+        if self.engine.get()=='PaddleOCR':
+            self.busy=True
+            self.engine.config(state='disabled')
+            self.open.config(state='disabled')
+            self.status.config(text='PaddleOCR 모델 확인 중')
+            self.bar.start()
+            threading.Thread(target=self.prepare_model,daemon=True).start()
+        else:
+            self.status.config(text='변환할 파일을 선택하세요.')
+
+    def prepare_model(self):
+        try:
+            self.get_reader()
+        except Exception as exc:
+            self.events.put(('prepared',str(exc)))
+        else:
+            self.events.put(('prepared',None))
+
+    def get_reader(self):
+        import paddle_reader
+        return paddle_reader.prepare(lambda msg:self.events.put(('status',msg)))
+
     def start(self,files):
         if self.busy or not files:return
         paths=[Path(x).resolve() for x in files]
         if any(not x.is_file() or x.suffix.lower() not in self.formats for x in paths):
             messagebox.showerror('파일 형식 확인','지원 파일  '+' / '.join(self.formats))
             return
-        if (self.ppt or self.ppt_export) and self.dest and not usable_folder(self.dest):
+        if (self.ppt or self.ppt_export or self.lyrics) and self.dest and not usable_folder(self.dest):
             self.set_folder(None)
         if self.ppt_export:
             try:
@@ -296,8 +358,12 @@ class Converter:
                 self.shadow_mode.config(state='disabled')
             for widget in self.option_widgets:
                 widget.config(state='disabled')
+            self.background.config(state='disabled')
             self.pick.config(state='disabled')
             self.clear.config(state='disabled')
+        if self.lyrics:
+            self.use_paddle=self.engine.get()=='PaddleOCR'
+            self.engine.config(state='disabled')
         self.cancel_event.clear()
         if self.ppt:
             self.cancel_button.config(state='normal')
@@ -312,12 +378,25 @@ class Converter:
         errors=[]
         last=None
         completed=0
+        reader=None
+        if self.lyrics and self.use_paddle:
+            try:
+                reader=self.get_reader()
+            except Exception as exc:
+                self.events.put(('done',(None,[str(exc)],len(paths),0)))
+                return
         for i,src in enumerate(paths,1):
             if self.cancel_event.is_set():
                 break
             title=f'{i}/{len(paths)}   {src.name[:30]}'
             self.events.put(('status',title+'   변환 중'))
             try:
+                if self.lyrics:
+                    from score2txt import convert as extract_lyrics
+                    last=extract_lyrics(src,folder=self.dest,reader=reader)
+                    self.events.put(('editor',last))
+                    completed+=1
+                    continue
                 if self.ppt_export:
                     last, _ = self.ppt_export(src, folder=self.dest, template=self.template, **self.export_style)
                     completed+=1
@@ -344,12 +423,31 @@ class Converter:
     def poll(self):
         while not self.events.empty():
             kind,value=self.events.get()
+            if kind=='prepared':
+                self.busy=False
+                self.bar.stop()
+                self.open.config(state='normal')
+                self.engine.config(state='readonly')
+                if value:
+                    self.status.config(text='모델 준비 실패 · 파일을 열면 다시 시도합니다.')
+                    messagebox.showerror('PaddleOCR 준비 실패',value)
+                else:
+                    self.status.config(text='PaddleOCR 준비 완료 · 악보 이미지를 선택하세요.')
+                continue
+            if kind=='editor':
+                try:
+                    os.startfile(str(value))
+                except OSError as error:
+                    messagebox.showwarning('편집기 열기 실패',f'TXT는 저장되었습니다.\n{value}\n{error}')
+                continue
             if kind=='status':
                 if not self.cancel_event.is_set():
                     self.status.config(text=value)
                 continue
             last,errors,total,completed=value
-            cancelled=completed+len(errors)<total
+            cancelled=completed+len(errors)<total and self.cancel_event.is_set()
+            if self.lyrics:
+                self.engine.config(state="readonly")
             if self.ppt:
                 self.cancel_button.config(state='disabled')
             self.busy=False
@@ -364,12 +462,14 @@ class Converter:
                 self.pick.config(state='normal')
                 self.set_template(self.template,save=False)
             self.change.config(state='normal')
-            if cancelled:
+            if errors and not completed:
+                self.status.config(text='변환 실패 · 오류 내용을 확인하세요.')
+            elif cancelled:
                 self.status.config(text=f'변환 취소됨   {completed}/{total}개 완료')
             else:
                 self.status.config(text=f'변환 완료  {completed}/{total}개   '+(last.name[:32] if last else ''))
             if last:
-                self.result=last.parent if total==1 or self.ppt_export else last.parent.parent
+                self.result=last.parent if total==1 or self.ppt_export or self.lyrics else last.parent.parent
                 self.show.config(state='normal')
             if errors:messagebox.showerror('변환 실패','\n\n'.join(errors[:5]))
         self.root.after(100,self.poll)
@@ -389,9 +489,11 @@ class ConverterWindow:
             self.tabs.pack(fill='both',expand=True)
             self.apps=[]
             from txt2ppt import convert as subtitle_export
-            for is_ppt, export in [(True,None),(False,bulletin_export),(False,subtitle_export)]:
+            for options in [dict(ppt=True), dict(ppt=False,ppt_export=bulletin_export),
+                            dict(ppt=False,ppt_export=subtitle_export,subtitle=True),
+                            dict(ppt=False,lyrics=True)]:
                 page=tk.Frame(self.tabs,bg=root['bg'])
-                app=Converter(page,is_ppt,ppt_export=export,subtitle=export is subtitle_export)
+                app=Converter(page,**options)
                 self.tabs.add(page,text=app.caption)
                 self.apps.append(app)
         else:
