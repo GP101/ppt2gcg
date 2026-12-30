@@ -1,5 +1,7 @@
 """Create editable, bottom-aligned PowerPoint subtitles from plain text."""
 from copy import deepcopy
+from dataclasses import dataclass
+import re
 from threading import current_thread, main_thread
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -60,20 +62,30 @@ def validate_margins(left, right):
         raise ValueError('좌우 여백은 각각 0~98%로 입력하고 합계는 100% 미만으로 설정하세요.')
 
 
-def caption_bounds(width, right_margin, left_margin=1):
+def caption_bounds(width, right_margin, left_margin=1, *, box=None):
     validate_margins(left_margin, right_margin)
+    # Percentages are relative to the unmodified caption box on each slide.
+    origin = 0
+    if box is not None:
+        origin, width = box.left, box.width
     left = round(width * left_margin / 100)
-    return left, width - left - round(width * right_margin / 100)
+    return origin + left, width - left - round(width * right_margin / 100)
 
 
-def caption_format(ppt, template, blocks, available):
-    width, height = ppt.slide_width, ppt.slide_height
-    box = caption_box(template, width, height) if template is not None else None
+def run_style(box):
     style = None
     if box is not None:
         run = next((r for p in box.text_frame.paragraphs for r in p.runs if r.text.strip()), None)
         if run is not None:
             style = deepcopy(run._r.rPr)
+
+    return style
+
+
+def caption_format(ppt, template, blocks, available):
+    width, height = ppt.slide_width, ppt.slide_height
+    box = caption_box(template, width, height) if template is not None else None
+    style = run_style(box)
 
     # Width and height can be limited by different slides.
     measure = font(100, True)
@@ -85,7 +97,7 @@ def caption_format(ppt, template, blocks, available):
     return size, style
 
 
-def add_caption(ppt, slide, lines, size, style, left, available):
+def add_caption(ppt, slide, lines, size, style, left, available, colors):
     width, height = ppt.slide_width, ppt.slide_height
     box = caption_box(slide, width, height)
     if box is None:
@@ -93,11 +105,11 @@ def add_caption(ppt, slide, lines, size, style, left, available):
         box.name = '자막'
     else:
         box.left, box.width = left, available
-    write_caption(box, height, lines, size, style)
+    write_caption(box, height, lines, size, style, colors)
     return box
 
 
-def write_caption(box, height, lines, size, style):
+def write_caption(box, height, lines, size, style, colors):
     box.height = Pt(size * 1.45 * len(lines))
     box.top = height - height // 30 - box.height
     frame = box.text_frame
@@ -126,15 +138,125 @@ def write_caption(box, height, lines, size, style):
         else:
             run.font.name = '맑은 고딕'
             run.font.bold = True
-            run.font.color.rgb = RGBColor(255, 255, 255)
+            run.font.color.rgb = colors[0]
             run.font._element.insert(0, parse_xml(
                 f'<a:ln {nsdecls("a")} w="{Pt(size * .022)}">'
-                '<a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:round/></a:ln>'))
+                f'<a:solidFill><a:srgbClr val="{colors[1]}"/></a:solidFill><a:round/></a:ln>'))
             run.font._element.append(parse_xml(f'<a:ea {nsdecls("a")} typeface="맑은 고딕"/>'))
         run.font.size = Pt(size)
 
 
-def measured_size(ppt, boxes, size, path):
+def split_title(lines):
+    match = re.match(r'^[ \t]*\[([^\]]+)\][ \t]*', lines[0])
+    if not match or not match[1].strip():
+        return None, lines
+    rest = lines[0][match.end():]
+    return match[1].strip(), ([rest] if rest else []) + lines[1:]
+
+
+def replace_template_text(box, lines):
+    """Keep paragraph and run formatting, including inherited font properties."""
+    frame = box.text_frame
+    sample = next((p for p in frame.paragraphs if p.text.strip()), frame.paragraphs[0])
+    props = deepcopy(sample._p.pPr)
+    style = run_style(box)
+    frame.clear()
+    frame.word_wrap = False
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    for i, line in enumerate(lines):
+        para = frame.add_paragraph() if i else frame.paragraphs[0]
+        if para._p.pPr is not None:
+            para._p.remove(para._p.pPr)
+        if props is not None:
+            para._p.insert(0, deepcopy(props))
+        para.space_before = para.space_after = Pt(0)
+        para.line_spacing = 1.0
+        run = para.add_run()
+        run.text = line
+        if style is not None:
+            run._r.insert(0, deepcopy(style))
+
+
+def template_metrics(box, measured=None):
+    # Read effective font size from PowerPoint before overriding any run sizes.
+    if measured is not None and measured.Font.Size > 0:
+        return measured.Font.Size, measured.BoundWidth
+    frame = box.text_frame
+    para = frame.paragraphs[0]
+    size = para.runs[0].font.size or para.font.size
+    defaults = frame._txBody.xpath('./a:lstStyle/a:lvl1pPr/a:defRPr/@sz')
+    pts = size.pt if size else (int(defaults[0]) / 100 if defaults else 18)
+    measure = font(100, True)
+    return pts, max(measure.getlength(p.text) for p in frame.paragraphs) * pts / 96
+
+
+def fit_template_font(box, metrics, width, limit):
+    original, actual = metrics or template_metrics(box)
+    size = min(original, limit)
+    if actual > width:
+        size = min(size, original * .995 * width / actual)
+    if size < 1:
+        raise ValueError('텍스트를 표시할 공간이 부족합니다. 줄이나 문단을 나눠 주세요.')
+    if size < original:
+        for para in box.text_frame.paragraphs:
+            para.runs[0].font.size = Pt(size)
+    return size, actual * size / original
+
+
+@dataclass
+class TemplatePage:
+    box: object
+    bottom: int
+    title: object = None
+    offset: int = 0
+    caption_metrics: tuple = None
+    title_metrics: tuple = None
+
+    def render(self, width):
+        paragraphs = self.box.text_frame.paragraphs
+        limit = Emu(self.bottom - max(0, self.offset)).pt / (1.45 * len(paragraphs))
+        size, _ = fit_template_font(self.box, self.caption_metrics, self.box.width.pt, limit)
+        for para in paragraphs:
+            para.line_spacing = Pt(size * 1.32)
+        self.box.height = Pt(size * 1.45 * len(paragraphs))
+        self.box.top = self.bottom - self.box.height
+        if self.title is not None:
+            self.title.top = self.box.top - self.offset
+            space = Emu(width - self.title.left).pt
+            _, used = fit_template_font(self.title, self.title_metrics, space - 2,
+                                        self.title.height.pt)
+            self.title.width = Pt(min(space, used + 2))
+
+
+def template_page(ppt, source, heading, lines):
+    slide = copy_background(ppt, source)
+    box = caption_box(slide, ppt.slide_width, ppt.slide_height)
+    shapes = [s for s in slide.shapes if s.has_text_frame]
+    if box is None:
+        box = max((s for s in shapes if s.text.strip()), key=lambda s: s.width, default=None)
+    if box is None:
+        raise ValueError('템플릿에서 자막 텍스트 상자를 찾을 수 없습니다.')
+    page = TemplatePage(box, box.top + box.height)
+    replace_template_text(box, lines or [''])
+    box.text_frame.vertical_anchor = MSO_ANCHOR.BOTTOM
+    others = [s for s in shapes if s.shape_id != box.shape_id]
+    if heading:
+        title = next((s for s in others if s.name.lower() in ('제목', 'title')), None)
+        if title is None:
+            title = next((s for s in others if s.text.strip() and s.top < box.top), None)
+        if title is None:
+            raise ValueError('두 번째 슬라이드에서 제목 텍스트 상자를 찾을 수 없습니다.')
+        page.title, page.offset = title, box.top - title.top
+        replace_template_text(title, [heading])
+        title.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    for shape in others:
+        if shape is not page.title and shape.text:
+            shape.text_frame.clear()
+    return page
+
+
+def measured_size(ppt, boxes, size, path, layouts=None):
     """Account for fonts inherited from the template and PowerPoint font substitution."""
     try:
         import pythoncom
@@ -154,13 +276,22 @@ def measured_size(ppt, boxes, size, path):
         doc = app.Presentations.Open(str(path), True, True, False)
         try:
             widest = 0
-            for slide, box in zip(doc.Slides, boxes, strict=True):
+            for i, (slide, box) in enumerate(zip(doc.Slides, boxes, strict=True)):
                 shape = next(s for s in slide.Shapes if s.Id == box.shape_id)
                 text = shape.TextFrame.TextRange
-                widest = max(widest, text.BoundWidth)
+                if layouts:
+                    page = layouts[i]
+                    page.caption_metrics = template_metrics(box, text)
+                    if page.title is not None:
+                        title = next(s for s in slide.Shapes if s.Id == page.title.shape_id)
+                        page.title_metrics = template_metrics(page.title, title.TextFrame.TextRange)
+                else:
+                    widest = max(widest, text.BoundWidth / box.width.pt)
+            if layouts:
+                return
             limit = ppt.slide_height.pt * .91 / (1.45 * max(
                 len(box.text_frame.paragraphs) for box in boxes))
-            return min(limit, size * boxes[0].width.pt / widest) if widest else size
+            return min(limit, size / widest) if widest else size
         finally:
             doc.Close()
     finally:
@@ -169,7 +300,7 @@ def measured_size(ppt, boxes, size, path):
 
 
 def convert(src, *, folder=None, template=None, mode='pairs', left_margin=1, right_margin=1,
-            background=DEFAULT_BACKGROUND):
+            background=DEFAULT_BACKGROUND, text_color='#FFFFFF', outline_color='#000000'):
     src = Path(src).resolve()
     directory = Path(folder) if folder else src.parent
     blocks = list(pages(read_text(src), mode))
@@ -181,23 +312,46 @@ def convert(src, *, folder=None, template=None, mode='pairs', left_margin=1, rig
             ppt = Presentation()
             ppt.slide_width, ppt.slide_height = Pt(960), Pt(540)
         originals = list(ppt.slides)
-        left, available = caption_bounds(ppt.slide_width, right_margin, left_margin)
-        size, style = caption_format(ppt, originals[0] if originals else None, blocks, available)
-        boxes = []
-        for lines in blocks:
-            if originals:
-                slide = copy_background(ppt, originals[0])
-            else:
-                slide = add_solid_slide(ppt, background)
-            boxes.append(add_caption(ppt, slide, lines, size, style, left, available))
+        layouts = []
+        if mode == 'paragraphs' and len(originals) >= 2:
+            for block in blocks:
+                heading, lines = split_title(block)
+                source = originals[1 if heading else 0]
+                page = template_page(ppt, source, heading, lines)
+                left, available = caption_bounds(ppt.slide_width, right_margin, left_margin,
+                                                 box=page.box)
+                if page.title is not None:
+                    page.title.left += left - page.box.left
+                page.box.left, page.box.width = left, available
+                layouts.append(page)
+            boxes = [page.box for page in layouts]
+            size = None  # Each template box has its own font size.
+        else:
+            if template:
+                text_color, outline_color = '#FFFFFF', '#000000'
+            colors = tuple(RGBColor.from_string(c.lstrip('#')) for c in (text_color, outline_color))
+            source = originals[0] if originals else None
+            box = caption_box(source, ppt.slide_width, ppt.slide_height) if source is not None else None
+            left, available = caption_bounds(ppt.slide_width, right_margin, left_margin, box=box)
+            size, style = caption_format(ppt, source, blocks, available)
+            boxes = []
+            for lines in blocks:
+                if originals:
+                    slide = copy_background(ppt, originals[0])
+                else:
+                    slide = add_solid_slide(ppt, background)
+                boxes.append(add_caption(ppt, slide, lines, size, style, left, available, colors))
         ids = ppt.slides._sldIdLst
         for item in list(ids)[:len(originals)]:
             ppt.part.drop_rel(item.rId)
             ids.remove(item)
-        fitted = measured_size(ppt, boxes, size, Path(tmp) / 'measure.pptx')
-        if abs(fitted - size) >= .01:
+        fitted = measured_size(ppt, boxes, size, Path(tmp) / 'measure.pptx', layouts)
+        if layouts:
+            for page in layouts:
+                page.render(ppt.slide_width)
+        elif abs(fitted - size) >= .01:
             for box, lines in zip(boxes, blocks, strict=True):
-                write_caption(box, ppt.slide_height, lines, fitted, style)
+                write_caption(box, ppt.slide_height, lines, fitted, style, colors)
         dest = directory / f'{src.stem}_자막.pptx'
         number = 1
         while dest.exists():

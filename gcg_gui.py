@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 from tkinterdnd2 import TkinterDnD, DND_FILES
 
-VERSION = '1.1'
+VERSION = '1.2'
 COPYRIGHT = 'Copyright (C) 2026 성안교회방송부'
 
 SETTINGS = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ppt2gcg' / 'ppt.json'
@@ -97,23 +97,25 @@ class Converter:
             self.background.set(DEFAULT_BACKGROUND)
             self.background.pack(side='left')
             self.background.bind('<<ComboboxSelected>>',self.save_options)
-            label(row,'템플릿을 선택하면 템플릿 배경을 사용합니다.',9).pack(side='left',padx=10)
+            self.use_template=tk.BooleanVar(value=False)
+            self.template_check=tk.Checkbutton(row,text='템플릿 적용',variable=self.use_template,
+                                               command=self.toggle_template,bg=row['bg'])
+            self.template_check.pack(side='left',padx=10)
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(12,0))
             self.pick=button(row,'PPT 템플릿 선택',self.choose_template)
             self.pick.pack(side='left')
-            self.clear=button(row,'해제',lambda:self.set_template(None))
+            self.clear=button(row,'선택 해제',lambda:self.set_template(None))
             self.clear.pack(side='right')
             self.template_label=label(row,'',9)
             self.template_label.pack(side='left',padx=8)
-            self.set_template(None,save=False)
+            self.option_widgets=[]
             if subtitle:
-                label(body,'템플릿 첫 장을 사용합니다. 자막 상자 이름을 “자막”으로 지정할 수 있습니다.',9).pack(anchor='w',pady=(5,0))
+                label(body,'빈줄로 구분할 때 [제목]으로 시작하는 문단은 두 번째 슬라이드를 사용합니다.',9).pack(anchor='w',pady=(5,0))
                 row=tk.Frame(body,bg=body['bg'])
                 row.pack(fill='x',pady=(10,0))
                 label(row,'생성 옵션').pack(side='left',padx=(0,10))
                 self.mode=tk.StringVar(value='pairs')
-                self.option_widgets=[]
                 for value,title in [('pairs','두줄씩 아래배치'),('paragraphs','빈줄로 구분')]:
                     radio=tk.Radiobutton(row,text=title,variable=self.mode,value=value,
                                          bg=row['bg'],command=self.save_options)
@@ -131,22 +133,30 @@ class Converter:
                     self.option_widgets.append(margin)
             else:
                 label(body,'템플릿이 여러 장이면 섹션별로 순환합니다.',9).pack(anchor='w',pady=(5,0))
-                row=tk.Frame(body,bg=body['bg'])
-                row.pack(fill='x',pady=(10,0))
-                self.colors={'text_color':'#FFFFFF','shadow_color':'#000000'}
-                self.swatches={}
-                for key,title in [('text_color','글자색'),('shadow_color','그림자 색')]:
-                    label(row,title).pack(side='left',padx=(0,5))
-                    swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
-                                     command=lambda k=key:self.choose_color(k))
-                    swatch.pack(side='left',padx=(0,14))
-                    self.swatches[key]=swatch
+            row=tk.Frame(body,bg=body['bg'])
+            row.pack(fill='x',pady=(10,0))
+            self.color_labels={'text_color':'글자색'}
+            if subtitle:
+                self.color_labels['outline_color']='외곽선 색'
+            else:
+                self.color_labels['shadow_color']='그림자 색'
+            self.colors={}
+            self.swatches={}
+            for key,title in self.color_labels.items():
+                self.colors[key]='#FFFFFF' if key=='text_color' else '#000000'
+                label(row,title).pack(side='left',padx=(0,5))
+                swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
+                                 command=lambda k=key:self.choose_color(k))
+                swatch.pack(side='left',padx=(0,14))
+                self.swatches[key]=swatch
+                self.option_widgets.append(swatch)
+            self.set_template(None,save=False)
+            if not subtitle:
                 label(row,'그림자').pack(side='left',padx=(0,5))
                 self.shadow_mode=ttk.Combobox(row,state='readonly',width=13,
                                              values=('템플릿 사용 시','항상 켜기','끄기'))
                 self.shadow_mode.pack(side='left')
                 self.shadow_mode.bind('<<ComboboxSelected>>',self.save_options)
-                self.option_widgets=list(self.swatches.values())
         elif lyrics:
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(14,4))
@@ -197,12 +207,12 @@ class Converter:
                     if type(saved) in (int,float) and 0 <= saved <= 98:
                         var.set(f'{saved:g}')
                     var.trace_add('write',self.save_options)
-            else:
-                for key in self.colors:
-                    color=options.get(key)
-                    if isinstance(color,str) and re.fullmatch('#[0-9a-fA-F]{6}',color):
-                        self.colors[key]=color.upper()
-                    self.paint_color(key)
+            for key in self.colors:
+                color=options.get(key)
+                if isinstance(color,str) and re.fullmatch('#[0-9a-fA-F]{6}',color):
+                    self.colors[key]=color.upper()
+                self.paint_color(key)
+            if not subtitle:
                 enabled=options.get('shadow')
                 self.shadow_mode.current(1 if enabled is True else 2 if enabled is False else 0)
             folder=options.get('dest')
@@ -210,6 +220,7 @@ class Converter:
             if isinstance(folder,str) and folder:
                 self.set_folder(Path(folder),save=False)
             if isinstance(template,str) and template:
+                self.use_template.set(options.get('use_template') is not False)
                 self.set_template(Path(template),save=False)
         elif lyrics:
             options=load_options(self.settings)
@@ -229,7 +240,7 @@ class Converter:
         self.swatches[key].config(text=color,bg=color,fg=fg,activebackground=color,activeforeground=fg)
 
     def choose_color(self,key):
-        title='글자색 선택' if key=='text_color' else '그림자 색 선택'
+        title=self.color_labels[key]+' 선택'
         _,color=colorchooser.askcolor(color=self.colors[key],title=title,parent=self.root)
         if color:
             self.colors[key]=color.upper()
@@ -242,13 +253,14 @@ class Converter:
             left=float(self.left_margin.get())
             right=float(self.right_margin.get())
             validate_margins(left,right)
-            return dict(background=self.background.get(),mode=self.mode.get(),left_margin=left,right_margin=right)
+            return dict(self.colors,background=self.background.get(),mode=self.mode.get(),left_margin=left,right_margin=right)
         return dict(self.colors,background=self.background.get(),shadow=(None,True,False)[self.shadow_mode.current()])
 
     def save_options(self,*_):
         if self.ppt_export:
             try:
-                options=dict(self.text_style(),template=str(self.template) if self.template else None)
+                options=dict(self.text_style(),template=str(self.template) if self.template else None,
+                             use_template=self.use_template.get())
             except ValueError:
                 return  # Allow incomplete numbers while editing the margin.
         elif self.lyrics:
@@ -288,6 +300,19 @@ class Converter:
         if path:
             self.set_template(Path(path))
 
+    def toggle_template(self):
+        self.update_template_controls()
+        self.save_options()
+
+    def update_template_controls(self):
+        self.background.config(state='disabled' if self.use_template.get() else 'readonly')
+        if self.subtitle:
+            for swatch in self.swatches.values():
+                swatch.config(state='disabled' if self.use_template.get() else 'normal')
+        state='normal' if self.template else 'disabled'
+        self.template_check.config(state=state)
+        self.clear.config(state=state)
+
     def set_template(self,path,*,save=True):
         if path:
             try:
@@ -298,10 +323,11 @@ class Converter:
                 self.status.config(text='템플릿을 찾을 수 없어 선택한 배경색을 사용합니다.')
                 path=None
         self.template=path
-        self.background.config(state='disabled' if path else 'readonly')
+        if save or not path:
+            self.use_template.set(bool(path))
+        self.update_template_controls()
         name=path.name if path else '템플릿 없음 (16:9)'
         self.template_label.config(text=name if len(name)<=25 else name[:15]+'…'+name[-9:])
-        self.clear.config(state='normal' if path else 'disabled')
 
         if save:
             self.save_options()
@@ -351,6 +377,7 @@ class Converter:
         if self.ppt_export:
             try:
                 self.export_style=self.text_style()
+                self.export_style['template']=self.template if self.use_template.get() else None
             except ValueError:
                 messagebox.showerror('자막 여백','좌우 여백은 각각 0~98%로 입력하고 합계는 100% 미만으로 설정하세요.')
                 return
@@ -361,6 +388,7 @@ class Converter:
             self.background.config(state='disabled')
             self.pick.config(state='disabled')
             self.clear.config(state='disabled')
+            self.template_check.config(state='disabled')
         if self.lyrics:
             self.use_paddle=self.engine.get()=='PaddleOCR'
             self.engine.config(state='disabled')
@@ -399,7 +427,7 @@ class Converter:
                     completed+=1
                     continue
                 if self.ppt_export:
-                    last, _ = self.ppt_export(src, folder=self.dest, template=self.template, **self.export_style)
+                    last, _ = self.ppt_export(src, folder=self.dest, **self.export_style)
                     completed+=1
                     continue
                 dest=self.dest or src.parent/'GCG_output'
