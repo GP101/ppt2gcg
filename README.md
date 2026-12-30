@@ -1,4 +1,15 @@
 # ppt2gcg
+
+## GenCgTools
+
+`dist\GenCgTools.exe` 또는 `python GenCgTools.py`로 실행합니다.
+
+1. **PowerPoint → GenCG** 탭에서 PPT·PPTX를 GCG로 변환합니다. PowerPoint가 필요하며 생성된 TGA 파일은 GCG와 함께 보관합니다.
+2. **한글 주보 → 광고 PPT** 탭에서 성안주보 HWP·HWPX를 광고용 PPTX로 변환합니다. PPT 템플릿, 글자색, 그림자를 설정할 수 있습니다.
+
+선택한 탭에서 파일을 끌어 놓거나 Ctrl+O로 열면 변환이 시작됩니다. 저장 위치와 옵션은 탭별로 기억합니다. 기존 개별 프로그램도 계속 사용할 수 있습니다.
+
+## 기존 프로그램
 Convert ppt or pptx file to Compix gcg file.
 
 PowerPoint 슬라이드와 특정 양식의 한글 주보를 Compix GenCG 문서로 변환하는 Windows 앱입니다.

@@ -7,6 +7,7 @@ from tkinter import ttk, filedialog, messagebox, colorchooser
 from tkinterdnd2 import TkinterDnD, DND_FILES
 
 VERSION = '1.1'
+COPYRIGHT = 'Copyright (C) 2026 성안교회방송부'
 
 SETTINGS = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'ppt2gcg' / 'ppt.json'
 
@@ -43,24 +44,6 @@ class Converter:
         self.name='PowerPoint' if ppt else '한글 주보'
         accent='#AE4221' if ppt else '#16629C'
         self.caption=self.name+(' → 광고 PPT' if bulletin_export else ' → GenCG')
-        root.title(self.caption)
-        root.configure(bg='#F3F6FA')
-        root.resizable(False,False)
-        root.option_add('*Font',('맑은 고딕',10))
-        menu=tk.Menu(root)
-        file=tk.Menu(menu,tearoff=False)
-        file.add_command(label='열기...',accelerator='Ctrl+O',command=self.choose)
-        file.add_command(label='저장 폴더 선택...',command=self.folder)
-        file.add_command(label='원본 옆에 저장',command=lambda:self.folder(True))
-        file.add_separator()
-        file.add_command(label='종료',command=self.close)
-        menu.add_cascade(label='파일',menu=file)
-        help_menu=tk.Menu(menu,tearoff=False)
-        help_menu.add_command(label='About',command=self.about)
-        menu.add_cascade(label='도움말',menu=help_menu)
-        root.config(menu=menu)
-        root.bind('<Control-o>',lambda e:self.choose())
-        root.protocol('WM_DELETE_WINDOW',self.close)
         def label(parent,text,sz=10,color='#40546C',bold=False):
             return tk.Label(parent,text=text,bg=parent['bg'],fg=color,font=('맑은 고딕',sz,'bold' if bold else 'normal'))
         def button(parent,text,fn,primary=False):
@@ -75,8 +58,6 @@ class Converter:
         label(drop,'  /  '.join(x[1:].upper() for x in self.formats)+'   ·   선택하면 바로 변환합니다').pack()
         self.open=button(drop,'파일 열기',self.choose,True)
         self.open.pack(pady=(12,22))
-        root.drop_target_register(DND_FILES)
-        root.dnd_bind('<<Drop>>',lambda e:self.start(root.tk.splitlist(e.data)))
         self.proportional=tk.BooleanVar(value=ppt)
         self.hd=tk.BooleanVar(value=True)
         self.render_fonts=tk.BooleanVar(value=False)
@@ -135,15 +116,6 @@ class Converter:
         self.status=label(body,'변환할 파일을 선택하세요.',10,'#163553',True)
         self.status.configure(width=60,anchor='w')
         self.status.pack(fill='x',pady=9)
-        from PIL import Image, ImageTk
-        footer=tk.Frame(body,bg=body['bg'])
-        footer.pack(side='bottom',fill='x',pady=(18,0))
-        ttk.Separator(footer).pack(fill='x')
-        with Image.open(Path(__file__).with_name('seongan_logo.png')) as logo:
-            logo.thumbnail((root.winfo_pixels('240p'),root.winfo_pixels('40p')),Image.Resampling.LANCZOS)
-            self.logo=ImageTk.PhotoImage(logo)
-        tk.Label(footer,image=self.logo,bg=footer['bg'],bd=0).pack(pady=(14,6))
-        label(footer,'Copyright (C) 2026 성안교회방송부',9).pack()
         self.change=button(body,'저장 위치 변경',self.folder)
         self.change.pack(side='left')
         self.show=button(body,'결과 폴더 열기',lambda:os.startfile(self.result),True)
@@ -153,7 +125,6 @@ class Converter:
             self.cancel_button=button(body,'변환 취소',self.cancel)
             self.cancel_button.pack(side='left',padx=10)
             self.cancel_button.config(state='disabled')
-            root.bind('<Escape>',lambda e:self.cancel())
             saved=options.get('dest')
             if isinstance(saved,str) and saved:
                 self.set_folder(Path(saved))
@@ -211,7 +182,7 @@ class Converter:
             self.status.config(text='설정을 저장하지 못했습니다. 설정 폴더 권한을 확인하세요.')
 
     def about(self):
-        messagebox.showinfo('About', f'{self.caption}\n버전 {VERSION}\n\nCopyright (C) 2026 성안교회방송부', parent=self.root)
+        messagebox.showinfo('About', f'{self.caption}\n버전 {VERSION}\n\n{COPYRIGHT}', parent=self.root)
 
     def folder(self,reset=False):
         if self.busy:return
@@ -350,14 +321,76 @@ class Converter:
             if errors:messagebox.showerror('변환 실패','\n\n'.join(errors[:5]))
         self.root.after(100,self.poll)
 
-    def close(self):
-        if self.busy:messagebox.showinfo('변환 중','변환 완료 후 종료해 주세요.')
-        else:self.root.destroy()
 
-def main(ppt,*,bulletin_export=None):
+class ConverterWindow:
+    def __init__(self, root, ppt=None, *, bulletin_export=None):
+        self.root=root
+        root.configure(bg='#F3F6FA')
+        root.resizable(False,False)
+        root.option_add('*Font',('맑은 고딕',10))
+        self.tabs=None
+        if ppt is None:
+            root.title('GenCgTools')
+            ttk.Style(root).configure('Tools.TNotebook.Tab',padding=(16,6),font=('맑은 고딕',10,'bold'))
+            self.tabs=ttk.Notebook(root,style='Tools.TNotebook')
+            self.tabs.pack(fill='both',expand=True)
+            self.apps=[]
+            for is_ppt, export in [(True,None),(False,bulletin_export)]:
+                page=tk.Frame(self.tabs,bg=root['bg'])
+                app=Converter(page,is_ppt,bulletin_export=export)
+                self.tabs.add(page,text=app.caption)
+                self.apps.append(app)
+        else:
+            self.apps=[Converter(root,ppt,bulletin_export=bulletin_export)]
+            root.title(self.active().caption)
+        self.build_footer(root)
+        menu=tk.Menu(root)
+        file=tk.Menu(menu,tearoff=False)
+        file.add_command(label='열기...',accelerator='Ctrl+O',command=lambda:self.active().choose())
+        file.add_command(label='저장 폴더 선택...',command=lambda:self.active().folder())
+        file.add_command(label='원본 옆에 저장',command=lambda:self.active().folder(True))
+        file.add_separator()
+        file.add_command(label='종료',command=self.close)
+        menu.add_cascade(label='파일',menu=file)
+        help_menu=tk.Menu(menu,tearoff=False)
+        help_menu.add_command(label='About',command=lambda:self.active().about())
+        menu.add_cascade(label='도움말',menu=help_menu)
+        root.config(menu=menu)
+        root.bind('<Control-o>',lambda e:self.active().choose())
+        root.protocol('WM_DELETE_WINDOW',self.close)
+        root.bind('<Escape>',lambda e:self.active().cancel())
+        root.drop_target_register(DND_FILES)
+        root.dnd_bind('<<Drop>>',lambda e:self.active().start(root.tk.splitlist(e.data)))
+
+    def build_footer(self, root):
+        from PIL import Image, ImageTk
+        footer=tk.Frame(root,bg=root['bg'])
+        footer.pack(side='bottom',fill='x',padx=26,pady=(0,22))
+        ttk.Separator(footer).pack(fill='x')
+        with Image.open(Path(__file__).with_name('seongan_logo.png')) as logo:
+            logo.thumbnail((root.winfo_pixels('240p'),root.winfo_pixels('40p')),Image.Resampling.LANCZOS)
+            self.logo=ImageTk.PhotoImage(logo)
+        tk.Label(footer,image=self.logo,bg=footer['bg'],bd=0).pack(pady=(14,6))
+        tk.Label(footer,text=COPYRIGHT,bg=footer['bg'],fg='#40546C',
+                 font=('맑은 고딕',9)).pack()
+
+    def active(self):
+        return self.apps[self.tabs.index('current') if self.tabs else 0]
+
+    def open_arguments(self, files):
+        if self.tabs and Path(files[0]).suffix.lower() in self.apps[1].formats:
+            self.tabs.select(1)
+        self.active().start(files)
+
+    def close(self):
+        if any(app.busy for app in self.apps):
+            messagebox.showinfo('변환 중','변환 완료 후 종료해 주세요.')
+        else:
+            self.root.destroy()
+
+def main(ppt=None,*,bulletin_export=None):
     ctypes.windll.user32.SetProcessDPIAware()
     root=TkinterDnD.Tk()
-    app=Converter(root,ppt,bulletin_export=bulletin_export)
-    if len(sys.argv)>1:root.after(200,lambda:app.start(sys.argv[1:]))
+    window=ConverterWindow(root,ppt,bulletin_export=bulletin_export)
+    if len(sys.argv)>1:root.after(200,lambda:window.open_arguments(sys.argv[1:]))
     root.mainloop()
-
