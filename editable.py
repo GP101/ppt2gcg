@@ -129,6 +129,36 @@ def font_runs(tr):
                    bold=font.Bold, italic=font.Italic, underline=font.Underline,
                    colorref=font.Color.RGB)
 
+def export_on_slide(slide, root, anchor, png, ew, eh, frame):
+    """Render a transparent layer in slide coordinates, clipping any overhang."""
+    def export(reference):
+        pair = slide.Shapes.Range([root.ZOrderPosition, reference.ZOrderPosition])
+        pair.Export(str(png), 2, ew, eh, 1)
+        with Image.open(png) as im:
+            return im.convert('RGBA')
+
+    layer = export(anchor)
+    fw, fh = frame
+    if layer.width <= fw and layer.height <= fh:
+        return layer
+
+    # PowerPoint expands the PNG to include off-slide effects, but doesn't
+    # report the new origin. A symmetric frame restores a known slide center.
+    sw, sh = anchor.Width, anchor.Height
+    pad_x = max(0, layer.width - fw + 2) * sw / fw
+    pad_y = max(0, layer.height - fh + 2) * sh / fh
+    layer.close()
+    outer = slide.Shapes.AddShape(1, -pad_x, -pad_y, sw+2*pad_x, sh+2*pad_y)
+    try:
+        outer.Fill.Visible = outer.Line.Visible = 0
+        with export(outer) as expanded:
+            x = (expanded.width - fw) // 2
+            y = (expanded.height - fh) // 2
+            return expanded.crop((x, y, x+fw, y+fh))
+    finally:
+        outer.Delete()
+
+
 def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False, check=lambda: None):
     ox,oy,sx,sy = bounds
     objects = []
@@ -183,12 +213,10 @@ def extract(slide, base, bounds, proportional, fonts=None, render_fonts=False, c
             if export_scale is None:
                 anchor.Export(str(png),2,ew,eh,1)
                 with Image.open(png) as ref:
+                    frame = ref.size
                     export_scale = sx*sw/ref.width, sy*sh/ref.height
                 png.unlink()
-            pair = slide.Shapes.Range([root.ZOrderPosition,anchor.ZOrderPosition])
-            pair.Export(str(png),2,ew,eh,1)
-            with Image.open(png) as im:
-                rgba = im.convert('RGBA')
+            rgba = export_on_slide(slide, root, anchor, png, ew, eh, frame)
             png.unlink()
             box = rgba.getchannel('A').getbbox()
             if box:

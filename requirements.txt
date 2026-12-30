@@ -18,3 +18,4 @@ winrt-Windows.Storage.Streams==3.2.1
 onnxruntime==1.26.0
 numpy==2.4.6
 PyYAML==6.0.5
+pypdfium2==5.10.1

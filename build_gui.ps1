@@ -21,5 +21,5 @@ foreach ($app in 'ppt','hwp') {
     if ($LASTEXITCODE) { throw "$name build failed" }
 }
 
-& $python -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --collect-all tkinterdnd2 --collect-all winrt --collect-binaries onnxruntime --add-binary 'rhwp.exe;.' --add-data 'seongan_logo.png;.' --add-data 'GenCG_News.gcg;.' --add-data 'GenCG_News(hd).gcg;.' --exclude-module notices GenCgTools.py
+& $python -m PyInstaller --noconfirm --log-level WARN --onefile --windowed --collect-all tkinterdnd2 --collect-all winrt --collect-binaries onnxruntime --collect-all pypdfium2_raw --collect-data pypdfium2 --add-binary 'rhwp.exe;.' --add-data 'seongan_logo.png;.' --add-data 'GenCG_News.gcg;.' --add-data 'GenCG_News(hd).gcg;.' --exclude-module notices GenCgTools.py
 if ($LASTEXITCODE) { throw 'GenCgTools build failed' }

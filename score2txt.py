@@ -1,5 +1,6 @@
-"""Extract printed lyrics locally with Windows.Media.Ocr."""
+"""Extract printed lyrics from images and PDF pages with local OCR."""
 import asyncio
+from contextlib import closing
 import io
 from pathlib import Path
 import re
@@ -42,6 +43,16 @@ def lyric_rows(image):
             if hits >= 2 and last-first <= (peaks[i+1]-first)*6:
                 staves.append((first,last,step))
                 break
+        else:
+            # A rasterized PDF can blur the fifth line below the peak threshold.
+            group = peaks[i:i+4]
+            if len(group) == 4:
+                step = (group[-1]-first)/3
+                fifth = round(group[-1]+step)
+                if (3 <= step <= ink.width/10 and fifth < ink.height
+                        and all(abs(y-first-k*step) <= 1 for k,y in enumerate(group))
+                        and density[fifth] >= 100):
+                    staves.append((first, fifth, step))
     if not staves:
         yield image, False
         return
@@ -145,6 +156,13 @@ async def read_lyrics(image):
 
 
 def windows_lines(image):
+    # WinRT may load an older bundled C++ runtime that prevents later ONNX imports.
+    import ctypes
+    try:
+        runtime = ctypes.WinDLL('msvcp140.dll', winmode=0x800)  # System32 only
+    except OSError:
+        runtime = None  # WinRT can still use its bundled copy.
+
     try:
         from winrt.runtime import MTA, init_apartment, uninit_apartment
         init_apartment(MTA)
@@ -171,15 +189,44 @@ def paddle_lines(image, reader):
                 yield clean_line(reader(region.crop((bounds[0],start,bounds[2],end))))
 
 
-def convert(src, *, folder=None, reader=None):
+def page_text(image, reader):
+    lines = windows_lines(image) if reader is None else paddle_lines(image, reader)
+    return '\n'.join(filter(None, lines))
+
+
+def pdf_text(src, reader, progress):
+    import pypdfium2 as pdfium
+
+    pages = []
+    with pdfium.PdfDocument(src) as pdf:
+        for index in range(len(pdf)):
+            if progress:
+                progress(index + 1, len(pdf))
+            try:
+                with closing(pdf[index]) as page:
+                    # Render one page at a time, limiting memory for oversized scores.
+                    scale = min(300 / 72, 4000 / max(page.get_size()))
+                    with closing(page.render(scale=scale, grayscale=True)) as bitmap:
+                        with bitmap.to_pil() as image:
+                            pages.append(page_text(image, reader))
+            except Exception as exc:
+                raise RuntimeError(f'PDF {index+1}페이지 처리 실패: {exc}') from exc
+    # Three line breaks leave exactly two empty lines between page texts.
+    return '\n\n\n'.join(pages)
+
+
+def convert(src, *, folder=None, reader=None, progress=None):
     src = Path(src)
-    with Image.open(src) as original:
-        rgba = ImageOps.exif_transpose(original).convert('RGBA')
-        image = Image.new('L', rgba.size, 255)
-        image.paste(rgba.convert('L'), mask=rgba.getchannel('A'))
-    lines = windows_lines(image) if reader is None else list(filter(None, paddle_lines(image, reader)))
-    if not lines:
-        raise ValueError('가사를 인식하지 못했습니다. 선명한 이미지나 가사 부분을 잘라 사용하세요.')
+    if src.suffix.lower() == '.pdf':
+        text = pdf_text(src, reader, progress)
+    else:
+        with Image.open(src) as original:
+            rgba = ImageOps.exif_transpose(original).convert('RGBA')
+            image = Image.new('L', rgba.size, 255)
+            image.paste(rgba.convert('L'), mask=rgba.getchannel('A'))
+        text = page_text(image, reader)
+    if not text.strip():
+        raise ValueError('가사를 인식하지 못했습니다. 선명한 악보 파일을 사용하세요.')
     directory = Path(folder) if folder else src.parent
     number = 1
     while True:
@@ -187,7 +234,7 @@ def convert(src, *, folder=None, reader=None):
         dest = directory / f'{src.stem}_가사{suffix}.txt'
         try:
             with dest.open('x', encoding='utf-8') as output:
-                output.write('\n'.join(lines) + '\n')
+                output.write(text + '\n')
             return dest
         except FileExistsError:
             number += 1

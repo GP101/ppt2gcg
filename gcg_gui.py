@@ -49,8 +49,8 @@ class Converter:
         if lyrics:
             self.settings=SETTINGS.with_name('score2txt.json')
             self.default_folder='원본 파일과 같은 폴더'
-            self.formats=('.png','.jpg','.jpeg','.bmp','.webp')
-            self.name='악보 이미지'
+            self.formats=('.png','.jpg','.jpeg','.bmp','.webp','.pdf')
+            self.name='악보 이미지 및 PDF'
             self.caption='악보 → 가사 TXT'
         def label(parent,text,sz=10,color='#40546C',bold=False):
             return tk.Label(parent,text=text,bg=parent['bg'],fg=color,font=('맑은 고딕',sz,'bold' if bold else 'normal'))
@@ -60,7 +60,7 @@ class Converter:
         body.pack(padx=26,pady=22,fill='both')
         label(body,self.caption,18,'#132B48',True).pack(anchor='w')
         if lyrics:
-            label(body,'악보에서 가사를 읽고 저장한 TXT를 기본 편집기로 엽니다.').pack(anchor='w',pady=(4,16))
+            label(body,'PDF는 모든 페이지를 TXT 하나에 저장하고 페이지 사이에 빈 두 줄을 넣습니다.').pack(anchor='w',pady=(4,16))
         elif subtitle:
             label(body,'두 줄씩 묶거나 빈 줄로 문단을 나누어 화면 아래에 배치합니다.').pack(anchor='w',pady=(4,16))
         else:
@@ -393,7 +393,8 @@ class Converter:
             try:
                 if self.lyrics:
                     from score2txt import convert as extract_lyrics
-                    last=extract_lyrics(src,folder=self.dest,reader=reader)
+                    last=extract_lyrics(src,folder=self.dest,reader=reader,
+                        progress=lambda n,total:self.events.put(('status',title+f'   {n}/{total}페이지 인식 중')))
                     self.events.put(('editor',last))
                     completed+=1
                     continue
@@ -432,7 +433,7 @@ class Converter:
                     self.status.config(text='모델 준비 실패 · 파일을 열면 다시 시도합니다.')
                     messagebox.showerror('PaddleOCR 준비 실패',value)
                 else:
-                    self.status.config(text='PaddleOCR 준비 완료 · 악보 이미지를 선택하세요.')
+                    self.status.config(text='PaddleOCR 준비 완료 · 악보 이미지 또는 PDF를 선택하세요.')
                 continue
             if kind=='editor':
                 try:
