@@ -30,7 +30,8 @@ def xml(z, name):
 
 
 def clean(text):
-    return ' '.join(text.split())
+    # Replace the HWP private-use bullet before measuring and wrapping text.
+    return ' '.join(text.replace('\uf09e', '\u2022').split())
 
 
 def content(p):
@@ -193,11 +194,14 @@ def copy_background(ppt, source):
 
 
 class Deck:
-    def __init__(self, template=None, *, text_color='#FFFFFF', shadow=None, shadow_color='#000000', background=DEFAULT_BACKGROUND):
+    def __init__(self, template=None, *, text_color='#FFFFFF', shadow=None, shadow_color='#000000',
+                 outline=False, outline_color='#000000', bold=False, background=DEFAULT_BACKGROUND):
+        self.force_bold = bold
         self.background = background
         self.text_color = RGBColor.from_string(text_color.lstrip('#'))
         self.shadow_color = RGBColor.from_string(shadow_color.lstrip('#'))
         self.shadow_enabled = template is not None if shadow is None else shadow
+        self.outline_color = RGBColor.from_string(outline_color.lstrip('#')) if outline else None
         self.ppt = template if template is not None else Presentation()
         self.backgrounds = list(self.ppt.slides)
         self.section_index = -1
@@ -222,8 +226,13 @@ class Deck:
         tf.text = text
         for p in tf.paragraphs:
             p.alignment = PP_ALIGN.CENTER if center else PP_ALIGN.LEFT
-            p.font.name, p.font.size, p.font.bold = '맑은 고딕', Pt(size*self.scale), bold
+            p.font.name, p.font.size, p.font.bold = '맑은 고딕', Pt(size*self.scale), self.force_bold or bold
             p.font.color.rgb = self.text_color
+            if self.outline_color is not None:
+                p.font._element.insert(0, parse_xml(
+                    f'<a:ln {nsdecls("a")} w="{Pt(size * self.scale * .022)}">'
+                    f'<a:solidFill><a:srgbClr val="{self.outline_color}"/></a:solidFill>'
+                    '<a:round/></a:ln>'))
             if self.shadow_enabled:
                 shadow = parse_xml(
                     f'<a:effectLst {nsdecls("a")}><a:outerShdw blurRad="19050" '
@@ -269,7 +278,7 @@ class Deck:
                 for i, text in enumerate(pending):
                     inline = i == 0 and self.prefix
                     pt = 38 if inline else size
-                    heights.append(len(wrap(text, pt, bold=bool(inline))) * pt * 1.36)
+                    heights.append(len(wrap(text, pt, bold=self.force_bold or bool(inline))) * pt * 1.36)
                 if not heights or sum(heights) <= 518-top or (size <= 26 and heights[0] <= 518-top):
                     break
             used = 0
@@ -386,7 +395,8 @@ class Deck:
 
 
 def convert(src, output=None, *, folder=None, template=None,
-            text_color='#FFFFFF', shadow=None, shadow_color='#000000', background=DEFAULT_BACKGROUND):
+            text_color='#FFFFFF', shadow=None, shadow_color='#000000',
+            outline=False, outline_color='#000000', bold=False, background=DEFAULT_BACKGROUND):
     src = Path(src).resolve()
     directory = Path(folder) if folder else src.parent
     dest = Path(output) if output else directory / (src.stem + '_광고.pptx')
@@ -410,7 +420,8 @@ def convert(src, output=None, *, folder=None, template=None,
                 raise ValueError(result.stderr.decode('utf8','replace') or 'HWP 변환 실패')
         with zipfile.ZipFile(path) as z:
             ppt = Deck(open_template(template, tmp), background=background, text_color=text_color,
-                       shadow=shadow, shadow_color=shadow_color).build(extract(z))
+                       shadow=shadow, shadow_color=shadow_color,
+                       outline=outline, outline_color=outline_color, bold=bold).build(extract(z))
         ppt.save(dest)
     return dest, len(ppt.slides)
 

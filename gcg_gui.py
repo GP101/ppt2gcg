@@ -69,8 +69,16 @@ class Converter:
         drop.pack(fill='x')
         label(drop,'파일을 여기에 끌어 놓으세요',14,accent,True).pack(pady=(23,4))
         label(drop,'  /  '.join(x[1:].upper() for x in self.formats)+'   ·   선택하면 바로 변환합니다').pack()
-        self.open=button(drop,'파일 열기',self.choose,True)
-        self.open.pack(pady=(12,22))
+        if subtitle:
+            actions=tk.Frame(drop,bg='white')
+            actions.pack(pady=(12,22))
+            self.open=button(actions,'파일 열기',self.choose,True)
+            self.open.pack(side='left')
+            self.editor=None
+            button(actions,'텍스트창',self.open_editor).pack(side='left',padx=(10,0))
+        else:
+            self.open=button(drop,'파일 열기',self.choose,True)
+            self.open.pack(pady=(12,22))
         self.proportional=tk.BooleanVar(value=ppt)
         self.hd=tk.BooleanVar(value=True)
         self.render_fonts=tk.BooleanVar(value=False)
@@ -131,25 +139,52 @@ class Converter:
                     margin.pack(side='left')
                     label(row,'%').pack(side='left',padx=(3,18))
                     self.option_widgets.append(margin)
+                label(row,'템플릿 미사용 시 좌우 한 글자 추가',9).pack(side='left')
+                row=tk.Frame(body,bg=body['bg'])
+                row.pack(fill='x',pady=(6,0))
+                self.title_size=tk.StringVar(value='38')
+                self.caption_size=tk.StringVar(value='33')
+                for title,var in [('제목폰트크기',self.title_size),('자막폰트크기',self.caption_size)]:
+                    label(row,title).pack(side='left',padx=(0,6))
+                    size=ttk.Spinbox(row,from_=1,to=400,width=5,textvariable=var)
+                    size.pack(side='left')
+                    label(row,'pt').pack(side='left',padx=(3,12))
+                    self.option_widgets.append(size)
+                self.template_override=tk.BooleanVar(value=False)
+                override=tk.Checkbutton(row,text='템플릿 Override',variable=self.template_override,
+                                        bg=row['bg'],command=self.toggle_template)
+                override.pack(side='left')
+                self.option_widgets.append(override)
             else:
                 label(body,'템플릿이 여러 장이면 섹션별로 순환합니다.',9).pack(anchor='w',pady=(5,0))
             row=tk.Frame(body,bg=body['bg'])
             row.pack(fill='x',pady=(10,0))
             self.color_labels={'text_color':'글자색'}
-            if subtitle:
-                self.color_labels['outline_color']='외곽선 색'
-            else:
+            if not subtitle:
                 self.color_labels['shadow_color']='그림자 색'
+            self.color_labels['outline_color']='외곽선 색'
             self.colors={}
             self.swatches={}
             for key,title in self.color_labels.items():
                 self.colors[key]='#FFFFFF' if key=='text_color' else '#000000'
-                label(row,title).pack(side='left',padx=(0,5))
+                if not subtitle and key=='outline_color':
+                    self.outline=tk.BooleanVar(value=False)
+                    check=tk.Checkbutton(row,text=title,variable=self.outline,bg=row['bg'],
+                                         command=self.save_options)
+                    check.pack(side='left',padx=(0,5))
+                    self.option_widgets.append(check)
+                else:
+                    label(row,title).pack(side='left',padx=(0,5))
                 swatch=tk.Button(row,width=9,relief='solid',bd=1,cursor='hand2',
                                  command=lambda k=key:self.choose_color(k))
                 swatch.pack(side='left',padx=(0,14))
                 self.swatches[key]=swatch
                 self.option_widgets.append(swatch)
+            self.bold=tk.BooleanVar(value=subtitle)
+            bold=tk.Checkbutton(row,text='굵게',variable=self.bold,bg=row['bg'],
+                                command=self.save_options)
+            bold.pack(side='left',padx=(0,10))
+            self.option_widgets.append(bold)
             self.set_template(None,save=False)
             if not subtitle:
                 label(row,'그림자').pack(side='left',padx=(0,5))
@@ -202,6 +237,13 @@ class Converter:
             if subtitle:
                 if options.get('mode')=='paragraphs':
                     self.mode.set('paragraphs')
+                self.template_override.set(options.get('template_override') is True)
+                self.bold.set(options.get('bold',True) is True)
+                for key,var in [('title_size',self.title_size),('caption_size',self.caption_size)]:
+                    saved=options.get(key)
+                    if type(saved) in (int,float) and 1 <= saved <= 400:
+                        var.set(f'{saved:g}')
+                    var.trace_add('write',self.save_options)
                 for key,var in [('left_margin',self.left_margin),('right_margin',self.right_margin)]:
                     saved=options.get(key,1)
                     if type(saved) in (int,float) and 0 <= saved <= 98:
@@ -213,6 +255,8 @@ class Converter:
                     self.colors[key]=color.upper()
                 self.paint_color(key)
             if not subtitle:
+                self.bold.set(options.get('bold') is True)
+                self.outline.set(options.get('outline') is True)
                 enabled=options.get('shadow')
                 self.shadow_mode.current(1 if enabled is True else 2 if enabled is False else 0)
             folder=options.get('dest')
@@ -250,11 +294,24 @@ class Converter:
     def text_style(self):
         if self.subtitle:
             from txt2ppt import validate_margins
-            left=float(self.left_margin.get())
-            right=float(self.right_margin.get())
-            validate_margins(left,right)
-            return dict(self.colors,background=self.background.get(),mode=self.mode.get(),left_margin=left,right_margin=right)
-        return dict(self.colors,background=self.background.get(),shadow=(None,True,False)[self.shadow_mode.current()])
+            try:
+                left=float(self.left_margin.get())
+                right=float(self.right_margin.get())
+                validate_margins(left,right)
+            except ValueError:
+                raise ValueError('좌우 여백은 각각 0~98%로 입력하고 합계는 100% 미만으로 설정하세요.') from None
+            try:
+                title=float(self.title_size.get())
+                caption=float(self.caption_size.get())
+            except ValueError:
+                raise ValueError('폰트 크기는 숫자로 입력하세요.') from None
+            if not (1 <= title <= 400 and 1 <= caption <= 400):
+                raise ValueError('폰트 크기는 1~400pt로 입력하세요.')
+            return dict(self.colors,background=self.background.get(),mode=self.mode.get(),
+                        left_margin=left,right_margin=right,title_size=title,caption_size=caption,
+                        template_override=self.template_override.get(),bold=self.bold.get())
+        return dict(self.colors,background=self.background.get(),outline=self.outline.get(),bold=self.bold.get(),
+                    shadow=(None,True,False)[self.shadow_mode.current()])
 
     def save_options(self,*_):
         if self.ppt_export:
@@ -275,6 +332,30 @@ class Converter:
             Path(f.name).replace(self.settings)
         except OSError:
             self.status.config(text='설정을 저장하지 못했습니다. 설정 폴더 권한을 확인하세요.')
+
+    def open_editor(self):
+        from subtitle_editor import SubtitleEditor
+        if self.editor is None or not self.editor.winfo_exists():
+            self.editor=SubtitleEditor(self.root.winfo_toplevel(), self.generate_subtitles,
+                                       lambda: self.generate_subtitles(gcg=True))
+        else:
+            self.editor.deiconify()
+            self.editor.lift()
+            self.editor.refresh()
+            self.editor.text.focus_set()
+        self.update_generation_buttons()
+
+    def update_generation_buttons(self):
+        if self.subtitle and self.editor is not None and self.editor.winfo_exists():
+            self.editor.set_generating(self.busy)
+
+    def generate_subtitles(self, *, gcg=False):
+        if self.busy:
+            messagebox.showinfo('자막 PPT', '이미 변환 중입니다.', parent=self.editor)
+        elif not self.editor.path or not self.editor.text.get('1.0', 'end-1c').strip():
+            messagebox.showinfo('자막 PPT', '자막을 입력하거나 파일을 선택하세요.', parent=self.editor)
+        elif self.editor.save():
+            self.start([self.editor.path], gcg=gcg)
 
     def about(self):
         messagebox.showinfo('About', f'{self.caption}\n버전 {VERSION}\n\n{COPYRIGHT}', parent=self.root)
@@ -307,8 +388,9 @@ class Converter:
     def update_template_controls(self):
         self.background.config(state='disabled' if self.use_template.get() else 'readonly')
         if self.subtitle:
+            use_template_colors=self.use_template.get() and not self.template_override.get()
             for swatch in self.swatches.values():
-                swatch.config(state='disabled' if self.use_template.get() else 'normal')
+                swatch.config(state='disabled' if use_template_colors else 'normal')
         state='normal' if self.template else 'disabled'
         self.template_check.config(state=state)
         self.clear.config(state=state)
@@ -366,7 +448,7 @@ class Converter:
         import paddle_reader
         return paddle_reader.prepare(lambda msg:self.events.put(('status',msg)))
 
-    def start(self,files):
+    def start(self,files,*,gcg=False):
         if self.busy or not files:return
         paths=[Path(x).resolve() for x in files]
         if any(not x.is_file() or x.suffix.lower() not in self.formats for x in paths):
@@ -378,8 +460,8 @@ class Converter:
             try:
                 self.export_style=self.text_style()
                 self.export_style['template']=self.template if self.use_template.get() else None
-            except ValueError:
-                messagebox.showerror('자막 여백','좌우 여백은 각각 0~98%로 입력하고 합계는 100% 미만으로 설정하세요.')
+            except ValueError as error:
+                messagebox.showerror('자막 설정',str(error))
                 return
             if not self.subtitle:
                 self.shadow_mode.config(state='disabled')
@@ -396,13 +478,16 @@ class Converter:
         if self.ppt:
             self.cancel_button.config(state='normal')
         self.busy=True
+        self.update_generation_buttons()
         self.result=None
         for b in [self.show,self.open,self.change]:b.config(state='disabled')
         self.bar.config(mode='indeterminate')
         self.bar.start()
-        threading.Thread(target=self.work,args=(paths,self.hd.get(),self.proportional.get(),self.render_fonts.get()),daemon=True).start()
+        settings=self.gcg_settings if gcg else self
+        threading.Thread(target=self.work,args=(paths,settings.hd.get(),settings.proportional.get(),
+                                                settings.render_fonts.get(),gcg),daemon=True).start()
 
-    def work(self,paths,hd,proportional,render_fonts):
+    def work(self,paths,hd,proportional,render_fonts,gcg):
         errors=[]
         last=None
         completed=0
@@ -426,18 +511,27 @@ class Converter:
                     self.events.put(('editor',last))
                     completed+=1
                     continue
-                if self.ppt_export:
+                if self.ppt_export and not gcg:
                     last, _ = self.ppt_export(src, folder=self.dest, **self.export_style)
                     completed+=1
                     continue
                 dest=self.dest or src.parent/'GCG_output'
-                if self.ppt:
+                if self.ppt or gcg:
                     import pythoncom,convert
-                    pythoncom.CoInitialize()
-                    try:
-                        last=convert.convert(src,convert.HD if hd else convert.SD,dest,
-                            lambda a,b:self.events.put(('status',title+f'   {a}/{b}장')),proportional or render_fonts,render_fonts,cancel=self.cancel_event)
-                    finally:pythoncom.CoUninitialize()
+                    def export_gcg(presentation, folder):
+                        pythoncom.CoInitialize()
+                        try:
+                            return convert.convert(presentation,convert.HD if hd else convert.SD,folder,
+                                lambda a,b:self.events.put(('status',title+f'   {a}/{b}장')),
+                                proportional or render_fonts,render_fonts,cancel=self.cancel_event)
+                        finally:
+                            pythoncom.CoUninitialize()
+                    if gcg:
+                        with tempfile.TemporaryDirectory() as tmp:
+                            presentation,_=self.ppt_export(src,folder=tmp,**self.export_style)
+                            last=export_gcg(presentation,self.dest or src.parent)
+                    else:
+                        last=export_gcg(src,dest)
                 else:
                     import notices
                     last=notices.convert(src,dest,notices.HD if hd else notices.SD)
@@ -480,6 +574,7 @@ class Converter:
             if self.ppt:
                 self.cancel_button.config(state='disabled')
             self.busy=False
+            self.update_generation_buttons()
             self.bar.stop()
             self.bar.config(mode='determinate',value=100*completed/total)
             self.open.config(state='normal')
@@ -525,27 +620,37 @@ class ConverterWindow:
                 app=Converter(page,**options)
                 self.tabs.add(page,text=app.caption)
                 self.apps.append(app)
+                if app.subtitle:
+                    app.gcg_settings=self.apps[0]
+            from bible_tab import BibleTab
+            self.bible = BibleTab(self.tabs)
+            self.tabs.add(self.bible, text='성경')
         else:
             self.apps=[Converter(root,ppt,ppt_export=bulletin_export)]
             root.title(self.active().caption)
         self.build_footer(root)
         menu=tk.Menu(root)
         file=tk.Menu(menu,tearoff=False)
-        file.add_command(label='열기...',accelerator='Ctrl+O',command=lambda:self.active().choose())
+        file.add_command(label='열기...',accelerator='Ctrl+O',command=lambda:self.active() and self.active().choose())
         file.add_command(label='저장 폴더 선택...',command=lambda:self.active().folder())
         file.add_command(label='원본 옆에 저장',command=lambda:self.active().folder(True))
         file.add_separator()
         file.add_command(label='종료',command=self.close)
         menu.add_cascade(label='파일',menu=file)
         help_menu=tk.Menu(menu,tearoff=False)
-        help_menu.add_command(label='About',command=lambda:self.active().about())
+        help_menu.add_command(label='About',command=lambda:(self.active() or self.apps[0]).about())
         menu.add_cascade(label='도움말',menu=help_menu)
+        if self.tabs:
+            def update_menu(event):
+                for index in range(3):
+                    file.entryconfigure(index, state='normal' if self.active() else 'disabled')
+            self.tabs.bind('<<NotebookTabChanged>>', update_menu)
         root.config(menu=menu)
-        root.bind('<Control-o>',lambda e:self.active().choose())
+        root.bind('<Control-o>',lambda e:self.active() and self.active().choose())
         root.protocol('WM_DELETE_WINDOW',self.close)
-        root.bind('<Escape>',lambda e:self.active().cancel())
+        root.bind('<Escape>',lambda e:self.active() and self.active().cancel())
         root.drop_target_register(DND_FILES)
-        root.dnd_bind('<<Drop>>',lambda e:self.active().start(root.tk.splitlist(e.data)))
+        root.dnd_bind('<<Drop>>',lambda e:self.active() and self.active().start(root.tk.splitlist(e.data)))
 
     def build_footer(self, root):
         from PIL import Image, ImageTk
@@ -560,7 +665,8 @@ class ConverterWindow:
                  font=('맑은 고딕',9)).pack()
 
     def active(self):
-        return self.apps[self.tabs.index('current') if self.tabs else 0]
+        index = self.tabs.index('current') if self.tabs else 0
+        return self.apps[index] if index < len(self.apps) else None
 
     def open_arguments(self, files):
         if self.tabs:
@@ -568,12 +674,17 @@ class ConverterWindow:
                 if Path(files[0]).suffix.lower() in app.formats:
                     self.tabs.select(index)
                     break
-        self.active().start(files)
+        if self.active():
+            self.active().start(files)
 
     def close(self):
         if any(app.busy for app in self.apps):
             messagebox.showinfo('변환 중','변환 완료 후 종료해 주세요.')
         else:
+            for app in self.apps:
+                editor=getattr(app,'editor',None)
+                if editor and editor.winfo_exists() and not editor.confirm():
+                    return
             self.root.destroy()
 
 def main(ppt=None,*,bulletin_export=None):
